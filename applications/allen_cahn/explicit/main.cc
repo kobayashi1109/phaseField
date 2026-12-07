@@ -6,6 +6,10 @@
 #include <prismspf/core/parse_cmd_options.h>
 #include <prismspf/core/problem.h>
 
+#ifdef PRISMS_PF_GPU
+#  include "allen_cahn_operator_probe.h"
+#endif
+
 using namespace prismspf;
 
 int
@@ -53,6 +57,20 @@ main(int argc, char *argv[])
                                        pf_tools,
                                        pde_operator);
   problem.solve();
+
+#ifdef PRISMS_PF_GPU
+  // Opt-in stage-C operator probe (PRISMS_PF_C_PROBE=1). Off by default, so
+  // the validated Allen-Cahn run and its log are unchanged.
+  if (ExperimentalGPU::operator_probe_enabled(false))
+    {
+      using GpuRHS = CustomPDE<dim, degree, double>::GpuRHS;
+      run_allen_cahn_operator_probe<dim, degree, double, GpuRHS>(
+        problem.get_solve_context().get_matrix_free_manager(),
+        user_inputs.temporal_discretization.dt,
+        user_inputs.user_constants.get_double("m_well"),
+        user_inputs.user_constants.get_double("kappa"));
+    }
+#endif
 
   return 0;
 }

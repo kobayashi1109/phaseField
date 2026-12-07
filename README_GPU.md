@@ -45,6 +45,34 @@ For a quick functional check, use `--refs 5 --repeats 1` for Laplace, or `--refs
 
 `PRISMS_PF_C_GPU_VMULT=0` and `PRISMS_PF_C_GPU_VERIFY=0` disable the earlier bridge/probe flags during these solver comparisons. Compare `Linear Solver` wall time for Laplace and `Solve Blocks` wall time for Allen–Cahn. These are application timing scopes, not isolated kernel times. The script rejects a reported linear solver convergence failure. Inspect the GPU execution-space/mode messages in the logs.
 
+## Stage-C operator study (one command)
+
+`benchmarks/gpu/run_all_s73.sh` builds with `Makefile.gpu` and then runs `benchmarks/gpu/run_sweep.py`, which performs the whole study in one go:
+
+| Stage | What runs | Purpose |
+|---|---|---|
+| baseline | Laplace CPU/GPU CG/PCG (ref 5–9) and Allen–Cahn CPU/GPU resident (ref 7–10), 3 repeats, Kokkos AUTO | reproduce the 2026-11-24 numbers with the operator probe in every run |
+| team | GPU runs with `PRISMS_PF_C_TEAM_SIZE` = 128, 64, 32, 16 | effect of threads per cell team |
+| threads | operator probe with `DEAL_II_NUM_THREADS` = 1, 2, 4, 8, 16, 32 (largest refinement) | CPU reference scaling |
+| ncu | Nsight Compute `--set full` on one cell-kernel launch per team size | occupancy, active threads per warp, memory, stall reasons |
+
+```bash
+bash benchmarks/gpu/run_all_s73.sh --quick                   # smoke test of every stage
+nohup bash benchmarks/gpu/run_all_s73.sh > sweep.log 2>&1 &  # full study
+```
+
+Results go to `build/gpu/runs/sweep_<date>/`: `summary.md` (tables), `runs.csv` (one row per run), `environment.txt` (git, GPU clocks, load, other GPU processes) and one directory per run. Every GPU run is checked against the CPU result: the operator probe relative L2 error (< 1e-12) in every run, and the existing VTU comparison scripts for run 1 of each configuration. VTU files of thread/ncu runs and of team-sweep repeats run 2+ are deleted after the run unless `--keep-all-vtu` is given. `--resume --out DIR` continues an interrupted sweep. `python3 benchmarks/gpu/run_sweep.py --help` lists all options.
+
+Run-time switches (defaults reproduce commit `c4fb9e84`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PRISMS_PF_C_TEAM_SIZE` | AUTO | threads per cell team in `SingleRankPortableOperator::apply_cells()`; vector length stays 1 |
+| `PRISMS_PF_C_PROBE` | Laplace 1, Allen–Cahn 0 | CPU/GPU operator probe after the solve |
+| `PRISMS_PF_C_PROBE_REPEATS` | 500 | timed repetitions in the probe |
+
+The first GPU operator launch prints one `[GPU operator]` line with the effective team size (AUTO resolves to Kokkos `team_size_recommended`). The probe prints CPU operator, GPU operator (zero + kernel + fence per call) and GPU kernel-only (back-to-back launches, one fence) times and a machine-readable `[Probe]` line.
+
 ## Validation and limitations
 
 The single-field examples use the same numerical formulation as the CPU version. The Jacobi inverse diagonal and lumped inverse mass vector are prepared on the CPU; their application is on the GPU. The explicit solver retains its primary solution on the GPU and synchronizes it for CPU postprocessing and output. Single MPI rank only; fixed meshes; no AMR, multiple coupled primary fields, or multi-GPU support in the resident explicit path. The CPU comparison runs use the CPU execution path of the same GPU-enabled build.

@@ -14,10 +14,14 @@
 #include <deal.II/lac/la_parallel_vector.h>
 #include <deal.II/matrix_free/portable_matrix_free.h>
 
+#include <prismspf/solvers/portable_operator_tuning.h>
+
 #include <Kokkos_Core.hpp>
 
 #include <cstddef>
+#include <iostream>
 #include <stdexcept>
+#include <string>
 
 namespace prismspf
 {
@@ -104,6 +108,10 @@ namespace prismspf
       const unsigned int n_colors = static_cast<unsigned int>(
         matrix_free_.get_colored_graph().size());
 
+      // 0 = Kokkos::AUTO (validated default). PRISMS_PF_C_TEAM_SIZE=N requests
+      // N threads per cell team; vector_length stays 1.
+      const int team_size = ExperimentalGPU::requested_team_size();
+
       for (unsigned int color = 0; color < n_colors; ++color)
         {
           const auto gpu_data = matrix_free_.get_data(color);
@@ -111,11 +119,15 @@ namespace prismspf
             continue;
 
           const ExecutionSpace exec;
-          const TeamPolicy policy(exec, gpu_data.n_cells, Kokkos::AUTO);
+          const TeamPolicy policy =
+            (team_size == 0)
+              ? TeamPolicy(exec, gpu_data.n_cells, Kokkos::AUTO)
+              : TeamPolicy(exec, gpu_data.n_cells, team_size);
           const DeviceCellKernel kernel(gpu_data,
                                         src.get_values(),
                                         dst.get_values(),
                                         cell_operation);
+          report_launch_once(policy, kernel, team_size, gpu_data.n_cells, n_colors);
           Kokkos::parallel_for("prismspf::single_rank_portable_operator",
                                policy,
                                kernel);
@@ -133,6 +145,46 @@ namespace prismspf
     }
 
   private:
+    // Validate a requested team size and print the effective launch
+    // configuration once per cell operation type (one line, key=value).
+    // In Kokkos 4.2 (CUDA), AUTO resolves to team_size_recommended().
+    void
+    report_launch_once(const TeamPolicy       &policy,
+                       const DeviceCellKernel &kernel,
+                       const int               requested_team_size,
+                       const unsigned int      n_cells,
+                       const unsigned int      n_colors) const
+    {
+      static bool reported = false;
+      if (reported)
+        return;
+
+      const int max_team_size =
+        policy.team_size_max(kernel, Kokkos::ParallelForTag());
+      const int recommended_team_size =
+        policy.team_size_recommended(kernel, Kokkos::ParallelForTag());
+
+      if (requested_team_size > max_team_size)
+        throw std::runtime_error(
+          "PRISMS_PF_C_TEAM_SIZE=" + std::to_string(requested_team_size) +
+          " exceeds the Kokkos team_size_max=" + std::to_string(max_team_size) +
+          " for this cell kernel.");
+
+      const int effective_team_size =
+        (requested_team_size == 0) ? recommended_team_size : requested_team_size;
+
+      std::cout << "[GPU operator] cell_dofs=" << CellOperation::n_local_dofs
+                << " cells=" << n_cells << " colors=" << n_colors
+                << " team_size=" << effective_team_size << " requested="
+                << (requested_team_size == 0 ? std::string("AUTO")
+                                             : std::to_string(requested_team_size))
+                << " recommended=" << recommended_team_size
+                << " max=" << max_team_size << " vector_length=1"
+                << " team_shmem_bytes=" << kernel.team_shmem_size(effective_team_size)
+                << std::endl;
+      reported = true;
+    }
+
     void
     check_single_rank_layout(const Vector &dst, const Vector &src) const
     {

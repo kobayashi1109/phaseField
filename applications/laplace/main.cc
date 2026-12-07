@@ -16,6 +16,7 @@
 #  include <prismspf/solvers/portable_scalar_pde_operator.h>
 
 #  include <deal.II/base/mpi.h>
+#  include <deal.II/base/multithread_info.h>
 #  include <deal.II/lac/la_parallel_vector.h>
 #  include <deal.II/matrix_free/matrix_free.h>
 #  include <deal.II/matrix_free/portable_matrix_free.h>
@@ -66,6 +67,11 @@ main(int argc, char *argv[])
   problem.solve();
 
 #ifdef PRISMS_PF_GPU
+  // Stage-C operator probe. Enabled by default to keep the c4fb9e84 log;
+  // PRISMS_PF_C_PROBE=0 skips it (e.g. for Nsight Compute runs).
+  if (!prismspf::ExperimentalGPU::operator_probe_enabled(true))
+    return 0;
+
   // This probe assumes a single MPI process. For MPI>1, ghost exchange is required.
   if (dealii::Utilities::MPI::n_mpi_processes(MPI_COMM_WORLD) != 1)
     throw std::runtime_error("Laplace CPU/GPU probe requires one MPI process.");
@@ -202,7 +208,8 @@ main(int argc, char *argv[])
   // Warm-up (excluded from BENCHMARK_500 NVTX capture).
   // --------------------------------------------------------------------------
   constexpr int n_warmup = 10;
-  constexpr int n_repeat = 500;
+  // 500 by default; PRISMS_PF_C_PROBE_REPEATS changes it.
+  const int n_repeat = prismspf::ExperimentalGPU::operator_probe_repeats();
 
   for (int i = 0; i < n_warmup; ++i)
     {
@@ -298,6 +305,42 @@ main(int argc, char *argv[])
   std::cout << "[Benchmark] CPU operator: " << cpu_avg_ms << " ms\n";
   std::cout << "[Benchmark] GPU operator: " << gpu_avg_ms << " ms\n";
   std::cout << "[Benchmark] Speedup: " << cpu_avg_ms / gpu_avg_ms << "x\n";
+
+  // --------------------------------------------------------------------------
+  // GPU kernel only: back-to-back apply_cells() launches and ONE fence.
+  // No zeroing, constraint copy or per-launch synchronization. dst keeps
+  // accumulating; only the time is used.
+  // --------------------------------------------------------------------------
+  Kokkos::fence();
+  nvtxRangePushA("GPU_KERNEL_ONLY");
+  const auto kernel_start = Clock::now();
+
+  for (int i = 0; i < n_repeat; ++i)
+    gpu_operator.apply_cells(dst_gpu, src_gpu);
+  Kokkos::fence();
+
+  const auto kernel_end = Clock::now();
+  nvtxRangePop();  // GPU_KERNEL_ONLY
+
+  const double kernel_avg_ms = ms(kernel_end - kernel_start) / n_repeat;
+  const auto   n_cells =
+    portable_mf.get_dof_handler().get_triangulation().n_active_cells();
+
+  std::cout << "[Benchmark] GPU kernel only: " << kernel_avg_ms << " ms\n";
+
+  // One machine-readable line for benchmarks/gpu/run_sweep.py.
+  std::cout << "[Probe] problem=laplace"
+            << " cells=" << n_cells
+            << " dofs=" << portable_mf.get_dof_handler().n_dofs()
+            << " repeats=" << n_repeat
+            << " cpu_threads=" << dealii::MultithreadInfo::n_threads()
+            << " requested_team_size="
+            << prismspf::ExperimentalGPU::requested_team_size()
+            << " cpu_ms=" << cpu_avg_ms
+            << " gpu_ms=" << gpu_avg_ms
+            << " gpu_kernel_ms=" << kernel_avg_ms
+            << " rel_l2=" << std::sqrt(error_sq / std::max(ref_sq, 1.0e-300))
+            << " max_abs=" << max_abs << std::endl;
 #endif
 
   return 0;
