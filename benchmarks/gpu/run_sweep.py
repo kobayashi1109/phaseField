@@ -237,6 +237,9 @@ class Sweep:
 
         cg, jacobi, explicit = MODES[problem][mode]
         env = dict(os.environ)
+        # Make --device match the nvidia-smi index (CUDA's default order is
+        # fastest-first, which need not agree with nvidia-smi).
+        env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
         env.update({
             "DEAL_II_NUM_THREADS": str(threads),
             "CUDA_VISIBLE_DEVICES": str(self.a.device),
@@ -585,7 +588,8 @@ class Summary:
         L = ["# Stage-C GPU operator sweep", "",
              "- generated: {}".format(now()),
              "- results: `{}`".format(self.s.out),
-             "- device: CUDA_VISIBLE_DEVICES={}, default CPU threads: {}".format(
+             "- device: nvidia-smi index {} (CUDA_DEVICE_ORDER=PCI_BUS_ID), "
+             "default CPU threads: {}".format(
                  a.device, a.threads),
              "- probe repetitions: {}, solver repeats: {}".format(
                  a.probe_repeats, a.repeats),
@@ -820,7 +824,9 @@ def main():
     p.add_argument("--thread-repeats", type=int)
     p.add_argument("--probe-repeats", type=int)
     p.add_argument("--threads", type=int, default=32, help="default CPU threads")
-    p.add_argument("--device", default="0", help="CUDA_VISIBLE_DEVICES")
+    p.add_argument("--device", default="0",
+                   help="GPU index as shown by nvidia-smi (CUDA_VISIBLE_DEVICES, "
+                        "with CUDA_DEVICE_ORDER=PCI_BUS_ID)")
     p.add_argument("--build-dir", type=Path, default=ROOT / "build/gpu")
     p.add_argument("--out", type=Path, help="results directory (default: new one "
                    "under BUILD_DIR/runs)")
