@@ -20,6 +20,8 @@
 
 #ifdef PRISMS_PF_GPU
 #  include <deal.II/matrix_free/portable_matrix_free.h>
+
+#  include <prismspf/solvers/portable_operator_tuning.h>
 #endif
 
 PRISMS_PF_BEGIN_NAMESPACE
@@ -193,6 +195,12 @@ MatrixFreeManager<dim, number>::reinit(
 
     portable_shared_matrix_free.resize(field_dof_handlers.size());
 
+    // Stage-C experiment (opt-in): PRISMS_PF_C_COLORING=1 colors the cells so
+    // that the device scatter uses plain additions instead of atomics.
+    PortableAdditionalData field_additional_data = portable_additional_data;
+    field_additional_data.use_coloring =
+      ExperimentalGPU::portable_coloring_enabled();
+
     for (unsigned int field_index = 0;
          field_index < field_dof_handlers.size();
          ++field_index)
@@ -202,7 +210,7 @@ MatrixFreeManager<dim, number>::reinit(
           *field_dof_handlers[field_index],
           *field_constraints[field_index],
           dealii::QGaussLobatto<1>(degree + 1),
-          portable_additional_data);
+          field_additional_data);
       }
 #endif
   }

@@ -7,6 +7,8 @@
 //   PRISMS_PF_C_PROBE           0/1, CPU/GPU operator probe after solve()
 //                               (default given by each application)
 //   PRISMS_PF_C_PROBE_REPEATS   timed repetitions of the probe (default 500)
+//   PRISMS_PF_C_COLORING        0/1, Portable MatrixFree cell coloring
+//                               (default 0: one color, atomic scatter)
 // The vector length is deliberately not exposed: deal.II 9.6 Portable
 // FEEvaluation uses TeamThreadRange only, so vector lanes > 1 would repeat
 // the same atomic additions and give wrong results.
@@ -56,17 +58,33 @@ namespace prismspf
       return team_size;
     }
 
+    // Parse a 0/1 environment variable.
     inline bool
-    operator_probe_enabled(const bool default_value)
+    read_bool_env(const char *name, const bool default_value)
     {
-      const char *env = std::getenv("PRISMS_PF_C_PROBE");
+      const char *env = std::getenv(name);
       if (env == nullptr || std::strcmp(env, "") == 0)
         return default_value;
       if (std::strcmp(env, "0") == 0)
         return false;
       if (std::strcmp(env, "1") == 0)
         return true;
-      throw std::runtime_error("PRISMS_PF_C_PROBE must be 0 or 1");
+      throw std::runtime_error(std::string(name) + " must be 0 or 1");
+    }
+
+    inline bool
+    operator_probe_enabled(const bool default_value)
+    {
+      return read_bool_env("PRISMS_PF_C_PROBE", default_value);
+    }
+
+    // PRISMS_PF_C_COLORING=1: deal.II Portable MatrixFree cell coloring, so the
+    // device scatter uses plain additions instead of atomics (one launch per
+    // color). Default 0 = validated single-color atomic scatter.
+    inline bool
+    portable_coloring_enabled()
+    {
+      return read_bool_env("PRISMS_PF_C_COLORING", false);
     }
 
     inline int

@@ -240,6 +240,7 @@ class Sweep:
         # Make --device match the nvidia-smi index (CUDA's default order is
         # fastest-first, which need not agree with nvidia-smi).
         env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+        env.update(self.a.extra_env)
         env.update({
             "DEAL_II_NUM_THREADS": str(threads),
             "CUDA_VISIBLE_DEVICES": str(self.a.device),
@@ -449,7 +450,7 @@ class Sweep:
         log("ncu: " + self.ncu)
         for problem in ("laplace", "allen-cahn"):
             ref = max(self.refs(problem))
-            for team in ["AUTO"] + list(self.a.team_sizes):
+            for team in ["AUTO"] + [t for t in self.a.team_sizes if t != "AUTO"]:
                 if self.ncu_disabled_reason:
                     log("skip ncu: " + self.ncu_disabled_reason)
                     return
@@ -470,7 +471,7 @@ class Sweep:
         if "threads" in self.a.stages:
             n["threads"] = 2 * len(self.a.thread_list) * self.a.thread_repeats
         if "ncu" in self.a.stages:
-            n["ncu"] = 2 * (1 + len(self.a.team_sizes))
+            n["ncu"] = 2 * len(set(["AUTO"] + list(self.a.team_sizes)))
         return n
 
     # ---------------------------------------------------------------- driver
@@ -593,6 +594,9 @@ class Summary:
                  a.device, a.threads),
              "- probe repetitions: {}, solver repeats: {}".format(
                  a.probe_repeats, a.repeats),
+             "- extra environment: {}".format(
+                 ", ".join("{}={}".format(k, v) for k, v in sorted(a.extra_env.items()))
+                 or "none"),
              "- values: mean ± sample standard deviation over runs; "
              "see `environment.txt` and `runs.csv`", ""]
         L += self.section_checks()
@@ -700,21 +704,23 @@ class Summary:
         if not self.pick(stage="team"):
             return []
         L = ["## 4. Team-size sweep (vector_length = 1)", "",
-             "AUTO rows are the baseline GPU runs (`gpu_cg` / `gpu`). "
+             "AUTO rows are the baseline GPU runs (`gpu_cg` / `gpu`), or the team-stage "
+             "AUTO runs when this sweep has no baseline. "
              "Solver scope: Laplace GPU CG `Linear Solver`, Allen-Cahn "
              "`E1 GPU RHS and InvM` (200 steps). vs AUTO < 1 means faster.", "",
-             "| Problem | Ref | Team | n | GPU kernel [ms] | kernel [ns/cell] | vs AUTO | "
-             "GPU op [ms] | Solver scope [s] | Iter. | probe | VTU |",
-             "|---|---:|---|---:|---:|---:|---:|---:|---:|---|---|---|"]
+             "| Problem | Ref | Team | colors | n | GPU kernel [ms] | kernel [ns/cell] | "
+             "vs AUTO | GPU op [ms] | Solver scope [s] | Iter. | probe | VTU |",
+             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
         for problem in ("laplace", "allen-cahn"):
             scope = "Linear Solver" if problem == "laplace" else "E1 GPU RHS and InvM"
             for ref in sorted({r["ref"] for r in self.pick(stage="team", problem=problem)}):
-                auto = self.pick(stage="baseline", problem=problem, ref=ref,
-                                 mode=GPU_MODE[problem])
+                auto = (self.pick(stage="baseline", problem=problem, ref=ref,
+                                  mode=GPU_MODE[problem]) or
+                        self.pick(stage="team", problem=problem, ref=ref, team="AUTO"))
                 auto_k = self.probe(auto, "gpu_kernel_ms")[0]
                 groups = [("AUTO", auto)] + [
                     (str(t), self.pick(stage="team", problem=problem, ref=ref, team=str(t)))
-                    for t in self.s.a.team_sizes]
+                    for t in self.s.a.team_sizes if t != "AUTO"]
                 for team, rows in groups:
                     if not rows:
                         continue
@@ -726,8 +732,11 @@ class Summary:
                     sv = self.timer(rows, scope)
                     its = ",".join(str(i) for i in sorted(
                         {r["iterations"] for r in rows if r["iterations"] is not None}))
-                    L.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |"
-                             .format(problem, ref, label, k[2], fmt(*k[:2], digits=4),
+                    colors = ",".join(str(c) for c in sorted(
+                        {r["launch"].get("colors") for r in rows} - {None})) or "-"
+                    L.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |"
+                             .format(problem, ref, label, colors, k[2],
+                                     fmt(*k[:2], digits=4),
                                      fmt(None if k[0] is None else
                                          k[0] * 1e6 / cells_of(ref), digits=2),
                                      ratio(k[0], auto_k, 3), fmt(*g[:2], digits=4),
@@ -819,7 +828,8 @@ def main():
     p.add_argument("--laplace-refs", type=int, nargs="+")
     p.add_argument("--ac-refs", type=int, nargs="+")
     p.add_argument("--repeats", type=int)
-    p.add_argument("--team-sizes", type=int, nargs="+")
+    p.add_argument("--team-sizes", nargs="+",
+                   help="threads per cell team (positive integers or AUTO)")
     p.add_argument("--thread-list", type=int, nargs="+")
     p.add_argument("--thread-repeats", type=int)
     p.add_argument("--probe-repeats", type=int)
@@ -837,6 +847,9 @@ def main():
                         "team-sweep repeats run2+")
     p.add_argument("--ncu", help="path to Nsight Compute CLI (default: search)")
     p.add_argument("--ncu-launch-skip", type=int, default=20)
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for every run, e.g. PRISMS_PF_C_COLORING=1 "
+                        "(repeatable)")
     a = p.parse_args()
 
     quick = {"laplace_refs": [5, 6], "ac_refs": [7, 8], "repeats": 1,
@@ -850,6 +863,25 @@ def main():
             setattr(a, key, value)
     if a.repeats < 1 or a.thread_repeats < 1 or a.probe_repeats < 1 or a.threads < 1:
         p.error("repeat and thread counts must be positive")
+    teams = []
+    for t in a.team_sizes:
+        t = str(t).upper() if str(t).upper() == "AUTO" else str(t)
+        if t != "AUTO" and not (t.isdigit() and int(t) > 0):
+            p.error("--team-sizes accepts positive integers or AUTO, not {!r}".format(t))
+        teams.append(t)
+    a.team_sizes = teams
+    managed = {"DEAL_II_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "PRISMS_PF_C_GPU_VMULT",
+               "PRISMS_PF_C_GPU_VERIFY", "PRISMS_PF_D_GPU_CG", "PRISMS_PF_D_JACOBI",
+               "PRISMS_PF_E_GPU_EXPLICIT", "PRISMS_PF_C_TEAM_SIZE", "PRISMS_PF_C_PROBE",
+               "PRISMS_PF_C_PROBE_REPEATS"}
+    a.extra_env = {}
+    for item in a.env:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            p.error("--env expects KEY=VALUE, not {!r}".format(item))
+        if key in managed:
+            p.error("{} is set by the sweep itself; use the matching option".format(key))
+        a.extra_env[key] = value
     if a.out is None:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         a.out = a.build_dir / "runs" / "sweep_{}{}".format("quick_" if a.quick else "",

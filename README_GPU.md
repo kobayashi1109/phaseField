@@ -70,6 +70,9 @@ Run-time switches (defaults reproduce commit `c4fb9e84`):
 | `PRISMS_PF_C_TEAM_SIZE` | AUTO | threads per cell team in `SingleRankPortableOperator::apply_cells()`; vector length stays 1 |
 | `PRISMS_PF_C_PROBE` | Laplace 1, Allen–Cahn 0 | CPU/GPU operator probe after the solve |
 | `PRISMS_PF_C_PROBE_REPEATS` | 500 | timed repetitions in the probe |
+| `PRISMS_PF_C_COLORING` | 0 | 1 = deal.II Portable MatrixFree cell coloring: one launch per color, plain additions instead of atomics in the scatter |
+
+`run_sweep.py --env KEY=VALUE` passes such a switch to every run (for example `--env PRISMS_PF_C_COLORING=1`), and `--team-sizes` accepts `AUTO` next to integers.
 
 The first GPU operator launch prints one `[GPU operator]` line with the effective team size (AUTO resolves to Kokkos `team_size_recommended`). The probe prints CPU operator, GPU operator (zero + kernel + fence per call) and GPU kernel-only (back-to-back launches, one fence) times and a machine-readable `[Probe]` line.
 
