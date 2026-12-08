@@ -692,10 +692,10 @@ class Summary:
         if not rows:
             return []
         L = ["## 2. Allen-Cahn solver (baseline, AUTO), wall time [s]", "",
-             "| Ref | Cells | DoFs | CPU Solve Blocks | GPU Solve Blocks | speedup | "
-             "CPU Explicit Solver | GPU Explicit Solver | GPU E1 RHS+InvM | "
-             "E1 per step [ms] |",
-             "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "| Ref | Cells | DoFs | CPU Solve Blocks | GPU Solve Blocks | "
+             "speedup incl. IC | CPU Explicit Solver | GPU Explicit Solver | "
+             "Explicit speedup | GPU E1 RHS+InvM | E1 per step [ms] |",
+             "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
         for ref in sorted({r["ref"] for r in rows}):
             cpu = self.pick(stage="baseline", problem="allen-cahn", ref=ref, mode="cpu")
             gpu = self.pick(stage="baseline", problem="allen-cahn", ref=ref, mode="gpu")
@@ -703,11 +703,15 @@ class Summary:
             ce, ge = self.timer(cpu, "Explicit Solver"), self.timer(gpu, "Explicit Solver")
             e1 = self.timer(gpu, "E1 GPU RHS and InvM")
             step = None if e1[0] is None else e1[0] / 200 * 1e3
-            L.append("| {} | {:,} | {:,} | {} | {} | {} | {} | {} | {} | {} |".format(
+            L.append("| {} | {:,} | {:,} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                 ref, cells_of(ref), dofs_of("allen-cahn", ref), fmt(*cb[:2]),
                 fmt(*gb[:2]), ratio(cb[0], gb[0]), fmt(*ce[:2]), fmt(*ge[:2]),
-                fmt(*e1[:2]), fmt(step, digits=3)))
-        return L + ["", "E1 per step assumes the 200 steps of `allen_cahn.prm`.", ""]
+                ratio(ce[0], ge[0]), fmt(*e1[:2]), fmt(step, digits=3)))
+        return L + ["", "E1 per step assumes the 200 steps of `allen_cahn.prm`. "
+                    "Solve Blocks includes the one-time initial condition "
+                    "(VectorTools::interpolate on the CPU, about 1.9 s at ref10 in both "
+                    "modes), so compare the solvers with `Explicit speedup` (both "
+                    "include the f_tot postprocess on the CPU at the output steps).", ""]
 
     def section_probe(self):
         L = ["## 3. Operator probe (baseline, AUTO, default threads)", "",
