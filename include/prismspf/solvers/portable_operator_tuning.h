@@ -9,8 +9,11 @@
 //   PRISMS_PF_C_PROBE_REPEATS   timed repetitions of the probe (default 500)
 //   PRISMS_PF_C_COLORING        0/1, Portable MatrixFree cell coloring
 //                               (default 0: one color, atomic scatter)
-//   PRISMS_PF_C_KERNEL          team (default, deal.II one cell per team) or
-//                               thread (experimental, one cell per thread)
+//   PRISMS_PF_C_KERNEL          unset/auto: one-cell-per-thread kernel where
+//                               supported (2D scalar PortableScalarPDECell, no
+//                               hanging nodes), deal.II team kernel otherwise
+//                               or when PRISMS_PF_C_TEAM_SIZE is given;
+//                               team / thread: force one of them
 // The vector length is deliberately not exposed: deal.II 9.6 Portable
 // FEEvaluation uses TeamThreadRange only, so vector lanes > 1 would repeat
 // the same atomic additions and give wrong results.
@@ -89,28 +92,32 @@ namespace prismspf
       return read_bool_env("PRISMS_PF_C_COLORING", false);
     }
 
-    // PRISMS_PF_C_KERNEL=thread selects the experimental one-cell-per-thread
-    // kernel (2D scalar PortableScalarPDECell only). Default: team.
-    inline bool
-    use_cell_per_thread_kernel()
+    // Cell-kernel choice. automatic (default): thread kernel where supported,
+    // team kernel otherwise; an explicit PRISMS_PF_C_TEAM_SIZE implies team.
+    enum class KernelChoice
     {
-      static const bool value = []() {
+      automatic,
+      team,
+      thread
+    };
+
+    inline KernelChoice
+    requested_kernel()
+    {
+      static const KernelChoice value = []() {
         const char *env = std::getenv("PRISMS_PF_C_KERNEL");
         if (env == nullptr || std::strcmp(env, "") == 0 ||
-            std::strcmp(env, "team") == 0)
-          return false;
+            std::strcmp(env, "auto") == 0)
+          return requested_team_size() != 0 ? KernelChoice::team
+                                             : KernelChoice::automatic;
+        if (std::strcmp(env, "team") == 0)
+          return KernelChoice::team;
         if (std::strcmp(env, "thread") == 0)
-          return true;
-        throw std::runtime_error("PRISMS_PF_C_KERNEL must be team or thread");
+          return KernelChoice::thread;
+        throw std::runtime_error(
+          "PRISMS_PF_C_KERNEL must be auto, team or thread");
       }();
       return value;
-    }
-
-    inline int
-    operator_probe_repeats()
-    {
-      return static_cast<int>(
-        read_positive_env("PRISMS_PF_C_PROBE_REPEATS", 500, 1000000));
     }
   } // namespace ExperimentalGPU
 } // namespace prismspf

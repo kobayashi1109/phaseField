@@ -109,19 +109,21 @@ namespace prismspf
       const unsigned int n_colors = static_cast<unsigned int>(
         matrix_free_.get_colored_graph().size());
 
-      // PRISMS_PF_C_KERNEL=thread: experimental one-cell-per-thread kernel.
-      if (ExperimentalGPU::use_cell_per_thread_kernel())
+      // Cell kernel (portable_operator_tuning.h): one cell per thread where
+      // supported, otherwise the deal.II one-cell-per-team kernel below.
+      if constexpr (CellPerThread::is_supported<dim, CellOperation>::value)
         {
-          if constexpr (CellPerThread::is_supported<dim, CellOperation>::value)
+          if (use_thread_kernel(n_colors))
             {
               apply_cells_per_thread(dst, src, cell_operation, n_colors);
               return;
             }
-          else
-            throw std::runtime_error(
-              "PRISMS_PF_C_KERNEL=thread supports 2D PortableScalarPDECell "
-              "operations only.");
         }
+      else if (ExperimentalGPU::requested_kernel() ==
+               ExperimentalGPU::KernelChoice::thread)
+        throw std::runtime_error(
+          "PRISMS_PF_C_KERNEL=thread supports 2D PortableScalarPDECell "
+          "operations only.");
 
       // 0 = Kokkos::AUTO (validated default). PRISMS_PF_C_TEAM_SIZE=N requests
       // N threads per cell team; vector_length stays 1.
@@ -160,9 +162,46 @@ namespace prismspf
     }
 
   private:
-    // One thread per cell (see portable_cell_per_thread.h). Hanging-node
-    // constraints are rejected once per operation type before the first launch
-    // (the mesh is fixed in the GPU paths: no AMR).
+    // Thread kernel unless the team kernel is requested or the mesh has
+    // hanging-node constraints (checked once per operation type; the mesh is
+    // fixed in the GPU paths: no AMR). An explicit PRISMS_PF_C_KERNEL=thread
+    // on a mesh with hanging nodes is an error instead of a fallback.
+    bool
+    use_thread_kernel(const unsigned int n_colors) const
+    {
+      using ExperimentalGPU::KernelChoice;
+      const KernelChoice choice = ExperimentalGPU::requested_kernel();
+      if (choice == KernelChoice::team)
+        return false;
+
+      static int hanging = -1; // -1: not checked, 0: none, 1: present
+      if (hanging < 0)
+        {
+          hanging = 0;
+          for (unsigned int color = 0; color < n_colors; ++color)
+            {
+              const auto gpu_data = matrix_free_.get_data(color);
+              if (gpu_data.n_cells != 0 &&
+                  CellPerThread::has_hanging_node_constraints(gpu_data))
+                hanging = 1;
+            }
+          if (hanging == 1 && choice == KernelChoice::automatic)
+            std::cout << "[GPU operator] hanging-node constraints found: "
+                         "using the team kernel" << std::endl;
+        }
+
+      if (hanging == 1)
+        {
+          if (choice == KernelChoice::thread)
+            throw std::runtime_error(
+              "PRISMS_PF_C_KERNEL=thread does not support hanging-node "
+              "constraints.");
+          return false;
+        }
+      return true;
+    }
+
+    // One thread per cell (see portable_cell_per_thread.h).
     template <typename Op = CellOperation>
     void
     apply_cells_per_thread(Vector             &dst,
@@ -182,12 +221,6 @@ namespace prismspf
           const auto gpu_data = matrix_free_.get_data(color);
           if (gpu_data.n_cells == 0)
             continue;
-
-          if (!checked &&
-              CellPerThread::has_hanging_node_constraints(gpu_data))
-            throw std::runtime_error(
-              "PRISMS_PF_C_KERNEL=thread does not support hanging-node "
-              "constraints.");
 
           const Kernel kernel{gpu_data,
                               src.get_values(),

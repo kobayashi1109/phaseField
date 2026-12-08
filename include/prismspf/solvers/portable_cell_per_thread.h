@@ -1,8 +1,10 @@
 #pragma once
 
-// Experimental stage-C kernel: one GPU thread evaluates one whole cell.
-// Selected with PRISMS_PF_C_KERNEL=thread; the default remains the validated
-// deal.II one-cell-per-team kernel (DeviceCellKernel).
+// Stage-C kernel: one GPU thread evaluates one whole cell. Used by default
+// for supported operations (see portable_operator_tuning.h);
+// PRISMS_PF_C_KERNEL=team selects the deal.II one-cell-per-team kernel
+// (DeviceCellKernel). Validated 2026-12-08 against the CPU path (operator
+// probes, VTU, CG/PCG iterations, Allen-Cahn long run).
 //
 // Why: in the team kernel only 4 (Q1) or 9 (Q2) of the team threads work,
 // every cell needs ~11-13 team barriers, and at most 32 cells run per SM.

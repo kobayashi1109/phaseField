@@ -63,7 +63,7 @@ nohup bash benchmarks/gpu/run_all_s73.sh > sweep.log 2>&1 &  # full study
 
 Results go to `build/gpu/runs/sweep_<date>/`: `summary.md` (tables), `runs.csv` (one row per run), `environment.txt` (git, GPU clocks, load, other GPU processes) and one directory per run. Every GPU run is checked against the CPU result: the operator probe relative L2 error (< 1e-12) in every run, and the existing VTU comparison scripts for run 1 of each configuration. VTU files of thread/ncu runs and of team-sweep repeats run 2+ are deleted after the run unless `--keep-all-vtu` is given. `--resume --out DIR` continues an interrupted sweep. `python3 benchmarks/gpu/check_progress.py <log>` shows the progress of a running sweep (build progress, runs done/planned, rough remaining time, failures so far, processes and GPU use). `python3 benchmarks/gpu/run_sweep.py --help` lists all options.
 
-Run-time switches (defaults reproduce commit `c4fb9e84`):
+Run-time switches (since the one-cell-per-thread kernel became the default, `PRISMS_PF_C_KERNEL=team` reproduces commit `c4fb9e84`):
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -71,7 +71,7 @@ Run-time switches (defaults reproduce commit `c4fb9e84`):
 | `PRISMS_PF_C_PROBE` | Laplace 1, Allen–Cahn 0 | CPU/GPU operator probe after the solve |
 | `PRISMS_PF_C_PROBE_REPEATS` | 500 | timed repetitions in the probe |
 | `PRISMS_PF_C_COLORING` | 0 | 1 = deal.II Portable MatrixFree cell coloring: one launch per color, plain additions instead of atomics in the scatter |
-| `PRISMS_PF_C_KERNEL` | team | `thread` = experimental one-cell-per-thread kernel (`include/prismspf/solvers/portable_cell_per_thread.h`): 2D scalar `PortableScalarPDECell` only, no hanging nodes; same arithmetic as deal.II 9.6 Portable FEEvaluation |
+| `PRISMS_PF_C_KERNEL` | auto | `auto`: one-cell-per-thread kernel (`include/prismspf/solvers/portable_cell_per_thread.h`) for 2D scalar `PortableScalarPDECell` operations without hanging nodes, otherwise the deal.II one-cell-per-team kernel; an explicit `PRISMS_PF_C_TEAM_SIZE` implies the team kernel. `team` / `thread` force one of them. Same arithmetic as deal.II 9.6 Portable FEEvaluation |
 
 Device PDE functors (`GpuLHS`, `GpuRHS`) take the field as a template parameter (`template <typename ScalarField> operator()(ScalarField &field) const`) so that both kernels can call them.
 

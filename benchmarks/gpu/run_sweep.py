@@ -594,6 +594,9 @@ class Summary:
                  a.device, a.threads),
              "- probe repetitions: {}, solver repeats: {}".format(
                  a.probe_repeats, a.repeats),
+             "- GPU cell kernel(s) used: {}".format(
+                 ", ".join(sorted({str(r["launch"].get("kernel")) for r in self.s.results
+                                   if r["launch"].get("kernel")})) or "-"),
              "- extra environment: {}".format(
                  ", ".join("{}={}".format(k, v) for k, v in sorted(a.extra_env.items()))
                  or "none"),
