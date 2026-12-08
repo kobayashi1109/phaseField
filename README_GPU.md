@@ -61,7 +61,7 @@ bash benchmarks/gpu/run_all_s73.sh --quick                   # smoke test of eve
 nohup bash benchmarks/gpu/run_all_s73.sh > sweep.log 2>&1 &  # full study
 ```
 
-Results go to `build/gpu/runs/sweep_<date>/`: `summary.md` (tables), `runs.csv` (one row per run), `environment.txt` (git, GPU clocks, load, other GPU processes) and one directory per run. Every GPU run is checked against the CPU result: the operator probe relative L2 error (< 1e-12) in every run, and the existing VTU comparison scripts for run 1 of each configuration. VTU files of thread/ncu runs and of team-sweep repeats run 2+ are deleted after the run unless `--keep-all-vtu` is given. `--resume --out DIR` continues an interrupted sweep. `python3 benchmarks/gpu/run_sweep.py --help` lists all options.
+Results go to `build/gpu/runs/sweep_<date>/`: `summary.md` (tables), `runs.csv` (one row per run), `environment.txt` (git, GPU clocks, load, other GPU processes) and one directory per run. Every GPU run is checked against the CPU result: the operator probe relative L2 error (< 1e-12) in every run, and the existing VTU comparison scripts for run 1 of each configuration. VTU files of thread/ncu runs and of team-sweep repeats run 2+ are deleted after the run unless `--keep-all-vtu` is given. `--resume --out DIR` continues an interrupted sweep. `python3 benchmarks/gpu/check_progress.py <log>` shows the progress of a running sweep (build progress, runs done/planned, rough remaining time, failures so far, processes and GPU use). `python3 benchmarks/gpu/run_sweep.py --help` lists all options.
 
 Run-time switches (defaults reproduce commit `c4fb9e84`):
 
