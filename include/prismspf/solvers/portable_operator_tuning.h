@@ -14,6 +14,11 @@
 //                               hanging nodes), deal.II team kernel otherwise
 //                               or when PRISMS_PF_C_TEAM_SIZE is given;
 //                               team / thread: force one of them
+//   PRISMS_PF_C_MF_TASKS        unset/default: CPU MatrixFree objects keep
+//                               their task scheme (partition_partition);
+//                               none / partition_partition / partition_color /
+//                               color: set it for every CPU MatrixFree object
+//                               (also used without PRISMS_PF_GPU)
 // The vector length is deliberately not exposed: deal.II 9.6 Portable
 // FEEvaluation uses TeamThreadRange only, so vector lanes > 1 would repeat
 // the same atomic additions and give wrong results.
@@ -125,6 +130,42 @@ namespace prismspf
     {
       return static_cast<int>(
         read_positive_env("PRISMS_PF_C_PROBE_REPEATS", 500, 1000000));
+    }
+
+    // Task scheme of the CPU MatrixFree objects (shared, generic, multigrid
+    // levels). keep (default) = unchanged. deal.II 9.6 already uses none when
+    // only one thread is available; otherwise partition_partition builds a
+    // cell connectivity graph and task graph in MatrixFree::reinit().
+    enum class CpuMatrixFreeTasks
+    {
+      keep,
+      none,
+      partition_partition,
+      partition_color,
+      color
+    };
+
+    inline CpuMatrixFreeTasks
+    requested_cpu_matrix_free_tasks()
+    {
+      static const CpuMatrixFreeTasks value = []() {
+        const char *env = std::getenv("PRISMS_PF_C_MF_TASKS");
+        if (env == nullptr || std::strcmp(env, "") == 0 ||
+            std::strcmp(env, "default") == 0)
+          return CpuMatrixFreeTasks::keep;
+        if (std::strcmp(env, "none") == 0)
+          return CpuMatrixFreeTasks::none;
+        if (std::strcmp(env, "partition_partition") == 0)
+          return CpuMatrixFreeTasks::partition_partition;
+        if (std::strcmp(env, "partition_color") == 0)
+          return CpuMatrixFreeTasks::partition_color;
+        if (std::strcmp(env, "color") == 0)
+          return CpuMatrixFreeTasks::color;
+        throw std::runtime_error(
+          "PRISMS_PF_C_MF_TASKS must be default, none, partition_partition, "
+          "partition_color or color");
+      }();
+      return value;
     }
   } // namespace ExperimentalGPU
 } // namespace prismspf

@@ -54,6 +54,7 @@ For a quick functional check, use `--refs 5 --repeats 1` for Laplace, or `--refs
 | baseline | Laplace CPU/GPU CG/PCG (ref 5–9) and Allen–Cahn CPU/GPU resident (ref 7–10), 3 repeats, Kokkos AUTO | reproduce the 2026-11-24 numbers with the operator probe in every run |
 | team | GPU runs with `PRISMS_PF_C_TEAM_SIZE` = 128, 64, 32, 16 | effect of threads per cell team |
 | threads | operator probe with `DEAL_II_NUM_THREADS` = 1, 2, 4, 8, 16, 32 (largest refinement) | CPU reference scaling |
+| mftasks (opt-in, `--stages ... mftasks`) | every Laplace/Allen–Cahn mode at the largest refinement with `PRISMS_PF_C_MF_TASKS` = each of `--mf-tasks` (default none, partition_color, color) | CPU MatrixFree setup time vs CPU cell-loop speed; VTU of every run against the default CPU run |
 | ncu | Nsight Compute `--set full` on one cell-kernel launch per team size | occupancy, active threads per warp, memory, stall reasons |
 
 ```bash
@@ -73,6 +74,7 @@ Run-time switches (since the one-cell-per-thread kernel became the default, `PRI
 | `PRISMS_PF_C_COLORING` | 0 | 1 = deal.II Portable MatrixFree cell coloring: one launch per color, plain additions instead of atomics in the scatter |
 | `PRISMS_PF_C_KERNEL` | auto | `auto`: one-cell-per-thread kernel (`include/prismspf/solvers/portable_cell_per_thread.h`) for 2D scalar `PortableScalarPDECell` operations without hanging nodes, otherwise the deal.II one-cell-per-team kernel; an explicit `PRISMS_PF_C_TEAM_SIZE` implies the team kernel. `team` / `thread` force one of them. Same arithmetic as deal.II 9.6 Portable FEEvaluation |
 | `PRISMS_PF_TIMER_PATHS` | 0 | 1 = after the timing table, print one `[Timer] <wall s> <calls> <full section path>` line per section (the sweep sets it and writes the tree to section 7 of `summary.md`). New sections: `Init` > `Mesh`, `DoFHandlers`, `Constraints`, `MatrixFree` (> `MatrixFree CPU Shared` / `CPU Generic` / `Portable`), `InvM`, `Solver Init`; `Solve Blocks` > `Initial Condition` (increment 0), `IC Old Fields`, `MG Transfer`, `Pre/Post Solve Hook`; `Solve Increment` > `Time-dependent Constraints`, `NaN Check`, `Output`, `Solution Update` |
+| `PRISMS_PF_C_MF_TASKS` | default | `tasks_parallel_scheme` of every CPU MatrixFree object (shared, generic, multigrid levels): `none`, `partition_partition`, `partition_color`, `color`. Unset keeps `partition_partition`. deal.II already uses `none` with one thread; with more threads `partition_partition` builds a cell connectivity graph and task graph in `MatrixFree::reinit()` (Allen–Cahn ref10: 2.3 s with 1 thread, 38.5 s with 32). The scheme also changes the cell order, so results can differ at round-off level. Also available without `PRISMS_PF_GPU` |
 
 Device PDE functors (`GpuLHS`, `GpuRHS`) take the field as a template parameter (`template <typename ScalarField> operator()(ScalarField &field) const`) so that both kernels can call them.
 

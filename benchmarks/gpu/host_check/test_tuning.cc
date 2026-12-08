@@ -16,13 +16,21 @@ main(int argc, char **argv)
   const char *name = kernel == KernelChoice::automatic ? "automatic" :
                      kernel == KernelChoice::team      ? "team" :
                                                          "thread";
+  const CpuMatrixFreeTasks tasks = requested_cpu_matrix_free_tasks();
+  const char *tasks_name =
+    tasks == CpuMatrixFreeTasks::keep                ? "keep" :
+    tasks == CpuMatrixFreeTasks::none                ? "none" :
+    tasks == CpuMatrixFreeTasks::partition_partition ? "partition_partition" :
+    tasks == CpuMatrixFreeTasks::partition_color     ? "partition_color" :
+                                                       "color";
   std::printf("team_size=%d probe(default 1)=%d probe(default 0)=%d repeats=%d "
-              "coloring=%d kernel=%s\n",
+              "coloring=%d kernel=%s mf_tasks=%s\n",
               requested_team_size(),
               static_cast<int>(operator_probe_enabled(true)),
               static_cast<int>(operator_probe_enabled(false)),
               operator_probe_repeats(),
               static_cast<int>(portable_coloring_enabled()),
-              name);
+              name,
+              tasks_name);
   return std::strcmp(name, expect) == 0 ? 0 : 1;
 }

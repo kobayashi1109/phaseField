@@ -129,6 +129,9 @@ def parse_log(raw):
             continue
         if line.startswith("[Probe]"):
             out["probe"] = {k: to_number(v) for k, v in KV_RE.findall(line)}
+        elif line.startswith("[CPU MatrixFree]"):
+            out["mf_tasks_reported"] = dict(KV_RE.findall(line)).get(
+                "tasks_parallel_scheme", "")
         elif line.startswith("[GPU operator]") and not out["launch"]:
             out["launch"] = {k: to_number(v) for k, v in KV_RE.findall(line)}
         m = GPU_CG_RE.search(line)
@@ -224,13 +227,15 @@ class Sweep:
 
     # ------------------------------------------------------------------- runs
     def run(self, stage, problem, ref, mode, team="AUTO", threads=None, run=1,
-            probe=True, ncu=False):
+            probe=True, ncu=False, mf_tasks=None):
         threads = threads or self.a.threads
         tag = mode
         if team != "AUTO":
             tag += "_team{}".format(team)
         if stage == "threads":
             tag += "_t{}".format(threads)
+        if mf_tasks:
+            tag += "_mf_{}".format(mf_tasks)
         d = self.out / stage / problem / "ref{}".format(ref) / tag / "run{}".format(run)
         result_file = d / "result.json"
         if self.a.resume and result_file.is_file():
@@ -258,6 +263,9 @@ class Sweep:
             "PRISMS_PF_C_PROBE_REPEATS": str(self.a.probe_repeats),
             "PRISMS_PF_TIMER_PATHS": "1",
         })
+        env.pop("PRISMS_PF_C_MF_TASKS", None)
+        if mf_tasks:
+            env["PRISMS_PF_C_MF_TASKS"] = mf_tasks
         cmd = [str(self.exe(problem)), "-i", "parameters.prm"]
         if ncu:
             cmd = [self.ncu, "--target-processes", "all",
@@ -266,8 +274,9 @@ class Sweep:
                    "--launch-skip", str(self.a.ncu_launch_skip), "--launch-count", "1",
                    "--set", "full", "--export", "profile", "--force-overwrite"] + cmd
 
-        log("run     {}/{} ref{} {} team={} threads={} run{}".format(
-            stage, problem, ref, mode, team, threads, run))
+        log("run     {}/{} ref{} {} team={} threads={} run{}{}".format(
+            stage, problem, ref, mode, team, threads, run,
+            " mf_tasks={}".format(mf_tasks) if mf_tasks else ""))
         start = time.time()
         with (d / "run.log").open("w") as f:
             try:
@@ -287,6 +296,8 @@ class Sweep:
             "returncode": returncode, "process_seconds": round(elapsed, 3),
             "timers": parsed["timers"], "probe": parsed["probe"],
             "launch": parsed["launch"], "timer_paths": parsed["timer_paths"],
+            "mf_tasks": mf_tasks or "default",
+            "mf_tasks_reported": parsed.get("mf_tasks_reported", ""),
             "iterations": parsed.get("iterations"),
             "residual": parsed.get("residual"), "converged": parsed.get("converged"),
             "vtu_check": "", "probe_check": "", "ncu": {},
@@ -310,12 +321,14 @@ class Sweep:
 
         # VTU check for run1 of every GPU configuration (the operator probe
         # checks every run).
-        if (res["status"] == "ok" and mode in REFERENCE and run == 1
-                and stage in ("baseline", "team")):
+        # mftasks: CPU modes are compared with the default-scheme CPU run too.
+        if res["status"] == "ok" and run == 1 and (
+                (mode in REFERENCE and stage in ("baseline", "team"))
+                or stage == "mftasks"):
             res["vtu_check"] = self.compare_with_reference(d, problem, ref, mode)
 
         prune = (not self.a.keep_all_vtu) and (
-            stage in ("threads", "ncu") or (stage == "team" and run > 1))
+            stage in ("threads", "ncu", "mftasks") or (stage == "team" and run > 1))
         if prune:
             for p in find_files(d, (".vtu", ".pvtu")):
                 p.unlink()
@@ -342,7 +355,7 @@ class Sweep:
         return self.out / res["dir"] if res["status"] == "ok" else None
 
     def compare_with_reference(self, gpu_dir, problem, ref, mode):
-        cpu_dir = self.reference_dir(problem, ref, REFERENCE[mode])
+        cpu_dir = self.reference_dir(problem, ref, REFERENCE.get(mode, mode))
         if cpu_dir is None:
             return "NOREF"
         log_file = gpu_dir / "compare.log"
@@ -450,6 +463,13 @@ class Sweep:
                     self.run("threads", problem, ref, GPU_MODE[problem],
                              threads=threads, run=run)
 
+    def stage_mftasks(self):
+        for problem in ("laplace", "allen-cahn"):
+            ref = max(self.refs(problem))
+            for scheme in self.a.mf_tasks:
+                for mode in MODES[problem]:
+                    self.run("mftasks", problem, ref, mode, mf_tasks=scheme)
+
     def stage_ncu(self):
         if self.ncu is None:
             self.ncu_disabled_reason = "ncu executable not found (use --ncu PATH)"
@@ -478,6 +498,8 @@ class Sweep:
                 len(self.a.laplace_refs) + len(self.a.ac_refs))
         if "threads" in self.a.stages:
             n["threads"] = 2 * len(self.a.thread_list) * self.a.thread_repeats
+        if "mftasks" in self.a.stages:
+            n["mftasks"] = 6 * len(self.a.mf_tasks)
         if "ncu" in self.a.stages:
             n["ncu"] = 2 * len(set(["AUTO"] + list(self.a.team_sizes)))
         return n
@@ -497,7 +519,8 @@ class Sweep:
                 "(default) or a different --out")
         self.record_environment("start")
         stages = [("baseline", self.stage_baseline), ("team", self.stage_team),
-                  ("threads", self.stage_threads), ("ncu", self.stage_ncu)]
+                  ("threads", self.stage_threads), ("mftasks", self.stage_mftasks),
+                  ("ncu", self.stage_ncu)]
         for name, fn in stages:
             if name in self.a.stages:
                 log("===== stage {} =====".format(name))
@@ -529,7 +552,7 @@ class Sweep:
         probe_keys = ["cpu_ms", "gpu_ms", "gpu_kernel_ms", "rel_l2", "max_abs",
                       "cpu_threads", "repeats"]
         cols = ["stage", "problem", "ref", "cells", "dofs", "mode", "team",
-                "team_effective", "threads", "run", "status", "probe_check",
+                "team_effective", "threads", "mf_tasks", "run", "status", "probe_check",
                 "vtu_check", "iterations", "residual", "process_seconds"]
         with (self.out / "runs.csv").open("w", newline="") as f:
             w = csv.writer(f)
@@ -616,6 +639,7 @@ class Summary:
         L += self.section_probe()
         L += self.section_team()
         L += self.section_threads()
+        L += self.section_mftasks()
         L += self.section_ncu()
         L += self.section_timer_tree()
         return "\n".join(L) + "\n"
@@ -897,6 +921,64 @@ class Summary:
             L.append("")
         return L
 
+    def path_sum(self, rows, suffix):
+        """Mean over runs of the summed wall time of sections whose path ends
+        with suffix (e.g. every Compute Operator wherever it is nested)."""
+        vals = []
+        for r in rows:
+            hits = [x[1] for x in r.get("timer_paths", [])
+                    if x[0] == suffix or x[0].endswith(" > " + suffix)]
+            if hits:
+                vals.append(sum(hits))
+        return statistics.mean(vals) if vals else None
+
+    def section_mftasks(self):
+        if not self.pick(stage="mftasks"):
+            return []
+        L = ["## 6b. CPU MatrixFree task scheme (`PRISMS_PF_C_MF_TASKS`, "
+             "{} threads), wall time [s]".format(self.s.a.threads), "",
+             "`default` = baseline runs (partition_partition). `operator` sums every "
+             "`Compute Operator` section (GPU modes: the remaining CPU calls). `vtu`: "
+             "GPU modes against the default CPU run as usual; CPU modes against the "
+             "default CPU run of the same mode.", "",
+             "| Problem | Ref | Mode | Scheme | reported | Init | MF CPU Shared | "
+             "MF CPU Generic | solver | operator | Output | Problem | CPU probe [ms] "
+             "| vtu |",
+             "|---|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+        for problem in ("laplace", "allen-cahn"):
+            rows = self.pick(stage="mftasks", problem=problem)
+            if not rows:
+                continue
+            ref = rows[0]["ref"]
+            schemes = ["default"] + [s for s in self.s.a.mf_tasks]
+            solver = "Linear Solver" if problem == "laplace" else "Explicit Solver"
+            for mode in MODES[problem]:
+                for scheme in schemes:
+                    if scheme == "default":
+                        sub = [r for r in self.r if r["problem"] == problem
+                               and r["ref"] == ref and r["mode"] == mode
+                               and r["stage"] in ("baseline", "reference")]
+                    else:
+                        sub = [r for r in rows if r["mode"] == mode
+                               and r.get("mf_tasks") == scheme]
+                    if not sub:
+                        continue
+                    L.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | "
+                             "{} | {} | {} |".format(
+                        problem, ref, mode, scheme,
+                        ",".join(sorted({r.get("mf_tasks_reported") or "-"
+                                         for r in sub})),
+                        fmt(self.path_sum(sub, "Problem > Init")),
+                        fmt(self.path_sum(sub, "MatrixFree CPU Shared")),
+                        fmt(self.path_sum(sub, "MatrixFree CPU Generic")),
+                        fmt(self.path_sum(sub, solver)),
+                        fmt(self.path_sum(sub, "Compute Operator")),
+                        fmt(self.path_sum(sub, "Problem > Solve Increment > Output")),
+                        fmt(self.path_sum(sub, "Problem")),
+                        fmt(self.probe(sub, "cpu_ms")[0], digits=4),
+                        ",".join(sorted({r.get("vtu_check") or "-" for r in sub}))))
+        return L + [""]
+
     NCU_KEYS = [
         ("Duration", "Duration"), ("Block Size", "Block"),
         ("Registers Per Thread", "Regs"), ("Theoretical Occupancy", "Theo. occ."),
@@ -949,7 +1031,7 @@ def main():
     p.add_argument("--quick", action="store_true",
                    help="small smoke test of every stage (minutes)")
     p.add_argument("--stages", nargs="+", default=["baseline", "team", "threads", "ncu"],
-                   choices=["baseline", "team", "threads", "ncu"])
+                   choices=["baseline", "team", "threads", "mftasks", "ncu"])
     p.add_argument("--laplace-refs", type=int, nargs="+")
     p.add_argument("--ac-refs", type=int, nargs="+")
     p.add_argument("--repeats", type=int)
@@ -958,6 +1040,11 @@ def main():
     p.add_argument("--thread-list", type=int, nargs="+")
     p.add_argument("--thread-repeats", type=int)
     p.add_argument("--probe-repeats", type=int)
+    p.add_argument("--mf-tasks", nargs="+",
+                   default=["none", "partition_color", "color"],
+                   choices=["none", "partition_partition", "partition_color", "color"],
+                   help="CPU MatrixFree task schemes of the mftasks stage "
+                        "(PRISMS_PF_C_MF_TASKS; baseline = partition_partition)")
     p.add_argument("--threads", type=int, default=32, help="default CPU threads")
     p.add_argument("--device", default="0",
                    help="GPU index as shown by nvidia-smi (CUDA_VISIBLE_DEVICES, "
@@ -998,7 +1085,8 @@ def main():
     managed = {"DEAL_II_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "PRISMS_PF_C_GPU_VMULT",
                "PRISMS_PF_C_GPU_VERIFY", "PRISMS_PF_D_GPU_CG", "PRISMS_PF_D_JACOBI",
                "PRISMS_PF_E_GPU_EXPLICIT", "PRISMS_PF_C_TEAM_SIZE", "PRISMS_PF_C_PROBE",
-               "PRISMS_PF_C_PROBE_REPEATS", "PRISMS_PF_TIMER_PATHS"}
+               "PRISMS_PF_C_PROBE_REPEATS", "PRISMS_PF_TIMER_PATHS",
+               "PRISMS_PF_C_MF_TASKS"}
     a.extra_env = {}
     for item in a.env:
         key, sep, value = item.partition("=")

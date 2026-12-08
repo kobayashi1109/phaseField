@@ -16,14 +16,16 @@
 #include <prismspf/core/dof_manager.h>
 #include <prismspf/core/system_wide.h>
 
+#include <prismspf/solvers/portable_operator_tuning.h>
+
 #include <prismspf/utilities/timer.h>
 
 #include <prismspf/config.h>
 
+#include <iostream>
+
 #ifdef PRISMS_PF_GPU
 #  include <deal.II/matrix_free/portable_matrix_free.h>
-
-#  include <prismspf/solvers/portable_operator_tuning.h>
 #endif
 
 PRISMS_PF_BEGIN_NAMESPACE
@@ -169,6 +171,45 @@ MatrixFreeManager<dim, number>::reinit(
   const std::array<dealii::DoFHandler<dim>, 2> &generic_dof_handlers =
     dof_manager.get_dof_handlers();
 
+  // Stage-C experiment (opt-in): PRISMS_PF_C_MF_TASKS sets the task scheme of
+  // every CPU MatrixFree object. Unset keeps partition_partition (the generic
+  // objects use the deal.II default, which is also partition_partition).
+  AdditionalData shared_data = additional_data;
+  AdditionalData generic_data;
+  {
+    using Scheme = typename AdditionalData::TasksParallelScheme;
+    const char *scheme_name = nullptr;
+    Scheme      scheme      = Scheme::partition_partition;
+    switch (ExperimentalGPU::requested_cpu_matrix_free_tasks())
+      {
+        case ExperimentalGPU::CpuMatrixFreeTasks::keep:
+          break;
+        case ExperimentalGPU::CpuMatrixFreeTasks::none:
+          scheme_name = "none";
+          scheme      = Scheme::none;
+          break;
+        case ExperimentalGPU::CpuMatrixFreeTasks::partition_partition:
+          scheme_name = "partition_partition";
+          scheme      = Scheme::partition_partition;
+          break;
+        case ExperimentalGPU::CpuMatrixFreeTasks::partition_color:
+          scheme_name = "partition_color";
+          scheme      = Scheme::partition_color;
+          break;
+        case ExperimentalGPU::CpuMatrixFreeTasks::color:
+          scheme_name = "color";
+          scheme      = Scheme::color;
+          break;
+      }
+    if (scheme_name != nullptr)
+      {
+        shared_data.tasks_parallel_scheme  = scheme;
+        generic_data.tasks_parallel_scheme = scheme;
+        std::cout << "[CPU MatrixFree] tasks_parallel_scheme=" << scheme_name
+                  << " (PRISMS_PF_C_MF_TASKS)" << std::endl;
+      }
+  }
+
   {
     const std::array<dealii::AffineConstraints<number>, 2> &generic_constraints =
       constraint_manager.get_generic_constraints();
@@ -180,7 +221,7 @@ MatrixFreeManager<dim, number>::reinit(
                                 dof_manager.get_field_dof_handlers(),
                                 constraint_manager.get_field_constraints(),
                                 SystemWide<dim, degree>::quadrature_matrix_free,
-                                additional_data);
+                                shared_data);
     }
 
     // Reinit generic MatrixFree
@@ -191,7 +232,8 @@ MatrixFreeManager<dim, number>::reinit(
                                    {&generic_dof_handlers[0], &generic_dof_handlers[1]}),
                                  std::vector<const dealii::AffineConstraints<number> *>(
                                    {&generic_constraints[0], &generic_constraints[1]}),
-                                 SystemWide<dim, degree>::quadrature_matrix_free);
+                                 SystemWide<dim, degree>::quadrature_matrix_free,
+                                 generic_data);
     }
 #ifdef PRISMS_PF_GPU
     // Initialize Portable MatrixFree for each field on the active mesh.
@@ -238,7 +280,7 @@ MatrixFreeManager<dim, number>::reinit(
       const std::array<dealii::AffineConstraints<number>, 2> &generic_constraints =
         constraint_manager.get_mg_generic_constraints(relative_level);
 
-      AdditionalData shared_additional_data = additional_data;
+      AdditionalData shared_additional_data = shared_data;
       shared_additional_data.mg_level       = level;
 
       // Reinit shared MatrixFree
@@ -249,8 +291,8 @@ MatrixFreeManager<dim, number>::reinit(
                                    SystemWide<dim, degree>::quadrature_matrix_free,
                                    shared_additional_data);
 
-      AdditionalData generic_additional_data;
-      generic_additional_data.mg_level = level;
+      AdditionalData generic_additional_data = generic_data;
+      generic_additional_data.mg_level       = level;
 
       // Reinit generic MatrixFree
       generic_mg_matrix_free.reinit(
