@@ -785,7 +785,45 @@ class Summary:
                     fmt(None if c[0] is None else c[0] * 1e6 / cells_of(ref), digits=2),
                     fmt(sp, digits=2), fmt(None if sp is None else sp / th, digits=2),
                     fmt(*k[:2], digits=4)))
+        L += [""] + self.threads_setup_table()
         return L + [""]
+
+    # Full application runs of the thread stage: CPU-side sections that do
+    # not depend on the operator kernel (paths from PRISMS_PF_TIMER_PATHS).
+    SETUP_COLUMNS = [
+        ("Init", "Problem > Init"),
+        ("Mesh", "Problem > Init > Mesh"),
+        ("DoFHandlers", "Problem > Init > DoFHandlers"),
+        ("Constraints", "Problem > Init > Constraints"),
+        ("MF CPU Shared", "Problem > Init > MatrixFree > MatrixFree CPU Shared"),
+        ("MF CPU Generic", "Problem > Init > MatrixFree > MatrixFree CPU Generic"),
+        ("MF Portable", "Problem > Init > MatrixFree > MatrixFree Portable"),
+        ("InvM", "Problem > Init > InvM"),
+        ("Initial Condition",
+         "Problem > Solve Increment > Solve Blocks > Initial Condition"),
+        ("Output", "Problem > Solve Increment > Output"),
+    ]
+
+    def threads_setup_table(self):
+        rows = [r for r in self.pick(stage="threads") if r.get("timer_paths")]
+        if not rows:
+            return []
+        L = ["Setup and other CPU-side sections of the same runs (GPU mode, "
+             "mean wall time [s]):", "",
+             "| Problem | Ref | Threads | " +
+             " | ".join(c[0] for c in self.SETUP_COLUMNS) + " |",
+             "|---|---:|---:|" + "---:|" * len(self.SETUP_COLUMNS)]
+        for problem in ("laplace", "allen-cahn"):
+            sub = [r for r in rows if r["problem"] == problem]
+            for th in sorted({r["threads"] for r in sub}):
+                runs = [r for r in sub if r["threads"] == th]
+                vals = []
+                for _, path in self.SETUP_COLUMNS:
+                    v = [x[1] for r in runs for x in r["timer_paths"] if x[0] == path]
+                    vals.append(statistics.mean(v) if v else None)
+                L.append("| {} | {} | {} | {} |".format(
+                    problem, runs[0]["ref"], th, " | ".join(fmt(v) for v in vals)))
+        return L
 
     def section_timer_tree(self):
         """Full timer tree (PRISMS_PF_TIMER_PATHS) at the largest refinement."""
@@ -820,19 +858,25 @@ class Summary:
             if not L:
                 L = ["## 7. Timer tree at the largest refinement (mean wall time [s])", "",
                      "From `PRISMS_PF_TIMER_PATHS=1`. `(untimed)` = parent minus its "
-                     "timed children. Rows below 1 ms in every mode are omitted.", ""]
+                     "timed children. Rows below 1 ms in every mode are omitted. `calls` "
+                     "lists one value per mode (in column order) when the modes differ.",
+                     ""]
             L += ["### {} ref{} ({} cells)".format(problem, ref, "{:,}".format(cells_of(ref))),
                   "", "| Section | calls | " + " | ".join(modes) + " |",
                   "|---|---:|" + "---:|" * len(modes)]
 
             def emit(key, depth):
                 w = walls(key)
-                calls = mean_of(modes[0], key, 2) or next(
-                    (mean_of(m, key, 2) for m in modes if mean_of(m, key, 2)), None)
+                # Calls per mode; one number when every mode agrees.
+                calls = [mean_of(m, key, 2) for m in modes]
+                calls = ["-" if c is None else str(int(round(c))) for c in calls]
+                if len(set(c for c in calls if c != "-")) <= 1:
+                    calls = next((c for c in calls if c != "-"), "-")
+                else:
+                    calls = " / ".join(calls)
                 if depth <= 1 or max(x or 0 for x in w) >= 1e-3:
                     L.append("| {}{} | {} | {} |".format(
-                        "· " * depth, key.rsplit(" > ", 1)[-1],
-                        "-" if calls is None else int(round(calls)),
+                        "· " * depth, key.rsplit(" > ", 1)[-1], calls,
                         " | ".join(fmt(x) for x in w)))
                 kids = children.get(key, [])
                 for k in kids:
