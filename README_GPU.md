@@ -72,6 +72,7 @@ Run-time switches (since the one-cell-per-thread kernel became the default, `PRI
 | `PRISMS_PF_C_PROBE_REPEATS` | 500 | timed repetitions in the probe |
 | `PRISMS_PF_C_COLORING` | 0 | 1 = deal.II Portable MatrixFree cell coloring: one launch per color, plain additions instead of atomics in the scatter |
 | `PRISMS_PF_C_KERNEL` | auto | `auto`: one-cell-per-thread kernel (`include/prismspf/solvers/portable_cell_per_thread.h`) for 2D scalar `PortableScalarPDECell` operations without hanging nodes, otherwise the deal.II one-cell-per-team kernel; an explicit `PRISMS_PF_C_TEAM_SIZE` implies the team kernel. `team` / `thread` force one of them. Same arithmetic as deal.II 9.6 Portable FEEvaluation |
+| `PRISMS_PF_TIMER_PATHS` | 0 | 1 = after the timing table, print one `[Timer] <wall s> <calls> <full section path>` line per section (the sweep sets it and writes the tree to section 7 of `summary.md`). New sections: `Init` > `Mesh`, `DoFHandlers`, `Constraints`, `MatrixFree` (> `MatrixFree CPU Shared` / `CPU Generic` / `Portable`), `InvM`, `Solver Init`; `Solve Blocks` > `Initial Condition` (increment 0), `IC Old Fields`, `MG Transfer`, `Pre/Post Solve Hook`; `Solve Increment` > `Time-dependent Constraints`, `NaN Check`, `Output`, `Solution Update` |
 
 Device PDE functors (`GpuLHS`, `GpuRHS`) take the field as a template parameter (`template <typename ScalarField> operator()(ScalarField &field) const`) so that both kernels can call them.
 

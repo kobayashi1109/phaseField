@@ -20,6 +20,8 @@
 
 #include <prismspf/user_inputs/user_input_parameters.h>
 
+#include <prismspf/utilities/timer.h>
+
 #include <prismspf/config.h>
 
 PRISMS_PF_BEGIN_NAMESPACE
@@ -110,6 +112,7 @@ public:
         solve_block.solve_timing == SolveTiming::Primary)
       {
         // Set the initial condition
+        Timer::Scope ic_scope("Initial Condition");
         set_initial_condition();
       }
     else
@@ -118,10 +121,12 @@ public:
       }
     if (solve_context->get_simulation_timer().get_increment() == 0)
       {
+        Timer::Scope old_scope("IC Old Fields");
         solutions.apply_initial_condition_for_old_fields();
       }
     if (solutions.num_levels() > 0)
       {
+        Timer::Scope mg_scope("MG Transfer");
         solutions.mg_transfer_down(
           solve_context->get_dof_manager(),
           solve_context->get_user_inputs().spatial_discretization.global_refinement,

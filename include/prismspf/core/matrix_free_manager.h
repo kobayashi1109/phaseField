@@ -16,6 +16,8 @@
 #include <prismspf/core/dof_manager.h>
 #include <prismspf/core/system_wide.h>
 
+#include <prismspf/utilities/timer.h>
+
 #include <prismspf/config.h>
 
 #ifdef PRISMS_PF_GPU
@@ -172,19 +174,25 @@ MatrixFreeManager<dim, number>::reinit(
       constraint_manager.get_generic_constraints();
 
     // Reinit shared MatrixFree
-    shared_matrix_free.reinit(SystemWide<dim, degree>::mapping,
-                              dof_manager.get_field_dof_handlers(),
-                              constraint_manager.get_field_constraints(),
-                              SystemWide<dim, degree>::quadrature_matrix_free,
-                              additional_data);
+    {
+      Timer::Scope scope("MatrixFree CPU Shared");
+      shared_matrix_free.reinit(SystemWide<dim, degree>::mapping,
+                                dof_manager.get_field_dof_handlers(),
+                                constraint_manager.get_field_constraints(),
+                                SystemWide<dim, degree>::quadrature_matrix_free,
+                                additional_data);
+    }
 
     // Reinit generic MatrixFree
-    generic_matrix_free.reinit(SystemWide<dim, degree>::mapping,
-                               std::vector<const dealii::DoFHandler<dim> *>(
-                                 {&generic_dof_handlers[0], &generic_dof_handlers[1]}),
-                               std::vector<const dealii::AffineConstraints<number> *>(
-                                 {&generic_constraints[0], &generic_constraints[1]}),
-                               SystemWide<dim, degree>::quadrature_matrix_free);
+    {
+      Timer::Scope scope("MatrixFree CPU Generic");
+      generic_matrix_free.reinit(SystemWide<dim, degree>::mapping,
+                                 std::vector<const dealii::DoFHandler<dim> *>(
+                                   {&generic_dof_handlers[0], &generic_dof_handlers[1]}),
+                                 std::vector<const dealii::AffineConstraints<number> *>(
+                                   {&generic_constraints[0], &generic_constraints[1]}),
+                                 SystemWide<dim, degree>::quadrature_matrix_free);
+    }
 #ifdef PRISMS_PF_GPU
     // Initialize Portable MatrixFree for each field on the active mesh.
     const auto &field_dof_handlers =
@@ -201,6 +209,7 @@ MatrixFreeManager<dim, number>::reinit(
     field_additional_data.use_coloring =
       ExperimentalGPU::portable_coloring_enabled();
 
+    Timer::Scope portable_scope("MatrixFree Portable");
     for (unsigned int field_index = 0;
          field_index < field_dof_handlers.size();
          ++field_index)

@@ -260,6 +260,7 @@ Problem<dim, degree, number>::init_system()
   // Create the mesh
   Logger::instance() << "Generating mesh...\n" << std::flush;
   {
+    Timer::Scope scope("Mesh");
     // TODO: Consolidate these two methods
     triangulation_manager.generate_mesh(user_inputs.spatial_discretization);
     if (use_mg)
@@ -272,6 +273,7 @@ Problem<dim, degree, number>::init_system()
   // Create the dof handlers.
   Logger::instance() << "Creating DoFHandlers...\n" << std::flush;
   {
+    Timer::Scope scope("DoFHandlers");
     dof_manager.reinit(triangulation_manager, use_mg);
     dof_manager.reinit_mapping(field_attributes);
   }
@@ -282,6 +284,7 @@ Problem<dim, degree, number>::init_system()
   // See *1
   Logger::instance() << "Creating constraints...\n" << std::flush;
   {
+    Timer::Scope scope("Constraints");
     constraint_manager.init(user_inputs.boundary_parameters,
                             user_inputs.spatial_discretization,
                             dof_manager,
@@ -295,6 +298,7 @@ Problem<dim, degree, number>::init_system()
   // Create MatrixFree
   Logger::instance() << "Creating MatrixFree...\n" << std::flush;
   {
+    Timer::Scope scope("MatrixFree");
     solve_context.get_matrix_free_manager()
       .reinit(solve_context.get_dof_manager(), solve_context.get_constraint_manager());
   }
@@ -304,6 +308,7 @@ Problem<dim, degree, number>::init_system()
   // Create InvM
   Logger::instance() << "Creating InvM...\n" << std::flush;
   {
+    Timer::Scope scope("InvM");
     solve_context.get_invm_manager().reinit(solve_context.get_matrix_free_manager());
     solve_context.get_invm_manager().compute_invm();
   }
@@ -312,6 +317,7 @@ Problem<dim, degree, number>::init_system()
   // Initialize the solvers
   Logger::instance() << "Initializing solvers...\n" << std::flush;
   {
+    Timer::Scope scope("Solver Init");
     solvers = make_solvers(solve_blocks, solve_context);
     solution_indexer.init(field_attributes.size(),
                           get_solution_managers_from_solvers(solvers));
@@ -497,7 +503,10 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
 
   // Update the time-dependent constraints
   // TODO: Loop over levels, pass in current time
-  constraint_manager.update_time_dependent_constraints(field_attributes);
+  {
+    Timer::Scope scope("Time-dependent Constraints");
+    constraint_manager.update_time_dependent_constraints(field_attributes);
+  }
 
   // Solve a single increment
   {
@@ -511,8 +520,11 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
           {
             continue;
           }
-        solve_context.get_pde_operator().pre_solve_block(solve_context,
-                                                         solver->get_solve_block().id);
+        {
+          Timer::Scope hook_scope("Pre Solve Hook");
+          solve_context.get_pde_operator().pre_solve_block(solve_context,
+                                                           solver->get_solve_block().id);
+        }
         solver->solve();
 #ifdef PRISMS_PF_GPU
         // The CPU postprocess block reads Current before VTU output, so the
@@ -522,39 +534,45 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
           resident_solver->sync_resident_current_to_host();
 #endif
         solver->update_ghosts();
-        solve_context.get_pde_operator().post_solve_block(solve_context,
-                                                          solver->get_solve_block().id);
+        {
+          Timer::Scope hook_scope("Post Solve Hook");
+          solve_context.get_pde_operator().post_solve_block(solve_context,
+                                                            solver->get_solve_block().id);
+        }
       }
   }
 
   // Check for NaN. This isn't an exhaustive search. Just a quick check on specific
   // values.
-  for (unsigned int field_index = 0;
-       field_index < solve_context.get_field_attributes().size();
-       ++field_index)
-    {
-      bool not_finite = false;
+  {
+    Timer::Scope nan_scope("NaN Check");
+    for (unsigned int field_index = 0;
+         field_index < solve_context.get_field_attributes().size();
+         ++field_index)
+      {
+        bool not_finite = false;
 #ifdef PRISMS_PF_GPU
-      if (resident_solver && resident_solver->has_resident_solution() &&
-          resident_solver->get_solve_block().field_indices.count(field_index) != 0)
-        {
-          not_finite = resident_solver->resident_sample_not_finite();
-        }
-      else
+        if (resident_solver && resident_solver->has_resident_solution() &&
+            resident_solver->get_solve_block().field_indices.count(field_index) != 0)
+          {
+            not_finite = resident_solver->resident_sample_not_finite();
+          }
+        else
 #endif
-        {
-          const auto &vec =
-            solve_context.get_solution_indexer().get_solution_vector(field_index);
-          not_finite = vec.locally_owned_size() > 0 &&
-                       !dealii::numbers::is_finite(vec.local_element(0));
-        }
-      if (dealii::Utilities::MPI::logical_or(not_finite, MPI_COMM_WORLD))
-        {
-          exit_status  = 2;
-          force_output = true;
-          break;
-        }
-    }
+          {
+            const auto &vec =
+              solve_context.get_solution_indexer().get_solution_vector(field_index);
+            not_finite = vec.locally_owned_size() > 0 &&
+                         !dealii::numbers::is_finite(vec.local_element(0));
+          }
+        if (dealii::Utilities::MPI::logical_or(not_finite, MPI_COMM_WORLD))
+          {
+            exit_status  = 2;
+            force_output = true;
+            break;
+          }
+      }
+  }
 
   // Check for user triggered stop
   if (dealii::Utilities::MPI::logical_or(solve_context.get_pde_operator().get_user_stop(),
@@ -616,6 +634,7 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
       std::filesystem::path output_path = output_prefix;
       output_path.remove_filename();
       std::filesystem::create_directories(output_path);
+      Timer::Scope output_scope("Output");
       SolutionOutput<dim, degree, number>(field_attributes,
                                           solve_context.get_solution_indexer(),
                                           sim_timer,
@@ -659,10 +678,13 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
     }
 
   // Update the field labels in preparation for next increment (c_n -> c_n-1)
-  for (auto &solver : solvers)
-    {
-      solver->update();
-    }
+  {
+    Timer::Scope update_scope("Solution Update");
+    for (auto &solver : solvers)
+      {
+        solver->update();
+      }
+  }
   return exit_status;
 }
 

@@ -9,6 +9,8 @@
 
 #include <prismspf/config.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -257,6 +259,23 @@ Timer::print_summary()
     }
 
   out << std::string(total_w, '=') << "\n\n";
+
+  // Opt-in machine-readable listing with full section paths, used by
+  // benchmarks/gpu/run_sweep.py (PRISMS_PF_TIMER_PATHS=1). The table above
+  // is printed in first-call order, so its indentation alone does not
+  // identify the parent of a section.
+  const char *paths_env = std::getenv("PRISMS_PF_TIMER_PATHS");
+  if (paths_env != nullptr && std::strcmp(paths_env, "1") == 0)
+    {
+      for (const auto &key : stack.insertion_order)
+        {
+          out << "[Timer] " << std::fixed << std::setprecision(6)
+              << lookup(serial_wall_time_data, key) << " "
+              << static_cast<unsigned int>(lookup(serial_n_calls_data, key)) << " "
+              << key << "\n";
+        }
+      out << "\n";
+    }
 }
 
 PRISMS_PF_END_NAMESPACE

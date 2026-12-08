@@ -57,6 +57,7 @@ GPU_CG_RE = re.compile(r"\[GPU Native CG\] iterations:\s*(\d+)\s+residual:\s*(\S
                        r"\s+converged:\s*(\d+)")
 CPU_STEPS_RE = re.compile(r"Linear solve final residual\s*:\s*(\S+)\s+"
                           r"Linear steps:\s*(\d+)")
+TIMER_PATH_RE = re.compile(r"^\[Timer\] (\S+) (\d+) (.+)$")
 
 
 def now():
@@ -115,8 +116,13 @@ def find_files(directory, suffixes):
 
 def parse_log(raw):
     """Extract timers, probe, launch configuration and solver iterations."""
-    out = {"timers": {}, "probe": {}, "launch": {}}
+    out = {"timers": {}, "probe": {}, "launch": {}, "timer_paths": []}
     for line in raw.splitlines():
+        m = TIMER_PATH_RE.match(line)
+        if m:
+            out["timer_paths"].append([m.group(3).strip(), float(m.group(1)),
+                                       int(m.group(2))])
+            continue
         m = TIMER_RE.match(line)
         if m:
             out["timers"].setdefault(m.group("name").strip(), float(m.group("wall")))
@@ -250,6 +256,7 @@ class Sweep:
             "PRISMS_PF_C_TEAM_SIZE": str(team),
             "PRISMS_PF_C_PROBE": "1" if probe else "0",
             "PRISMS_PF_C_PROBE_REPEATS": str(self.a.probe_repeats),
+            "PRISMS_PF_TIMER_PATHS": "1",
         })
         cmd = [str(self.exe(problem)), "-i", "parameters.prm"]
         if ncu:
@@ -279,7 +286,8 @@ class Sweep:
             "mode": mode, "team": str(team), "threads": threads, "run": run,
             "returncode": returncode, "process_seconds": round(elapsed, 3),
             "timers": parsed["timers"], "probe": parsed["probe"],
-            "launch": parsed["launch"], "iterations": parsed.get("iterations"),
+            "launch": parsed["launch"], "timer_paths": parsed["timer_paths"],
+            "iterations": parsed.get("iterations"),
             "residual": parsed.get("residual"), "converged": parsed.get("converged"),
             "vtu_check": "", "probe_check": "", "ncu": {},
         }
@@ -609,6 +617,7 @@ class Summary:
         L += self.section_team()
         L += self.section_threads()
         L += self.section_ncu()
+        L += self.section_timer_tree()
         return "\n".join(L) + "\n"
 
     def section_checks(self):
@@ -778,6 +787,72 @@ class Summary:
                     fmt(*k[:2], digits=4)))
         return L + [""]
 
+    def section_timer_tree(self):
+        """Full timer tree (PRISMS_PF_TIMER_PATHS) at the largest refinement."""
+        L = []
+        for problem in ("laplace", "allen-cahn"):
+            rows = [r for r in self.r if r["problem"] == problem and r.get("timer_paths")
+                    and r["stage"] in ("baseline", "reference")]
+            if not rows:
+                continue
+            ref = max(r["ref"] for r in rows)
+            rows = [r for r in rows if r["ref"] == ref]
+            modes = [m for m in MODES[problem] if any(r["mode"] == m for r in rows)]
+            order = []
+            for r in rows:
+                for key, _, _ in r["timer_paths"]:
+                    if key not in order:
+                        order.append(key)
+            children = {}
+            for key in order:
+                parent = key.rsplit(" > ", 1)[0] if " > " in key else ""
+                children.setdefault(parent, []).append(key)
+
+            def mean_of(mode, key, index):
+                vals = [v[index] for r in rows if r["mode"] == mode
+                        for v in ([x for x in r["timer_paths"] if x[0] == key] or [None])
+                        if v is not None]
+                return statistics.mean(vals) if vals else None
+
+            def walls(key):
+                return [mean_of(m, key, 1) for m in modes]
+
+            if not L:
+                L = ["## 7. Timer tree at the largest refinement (mean wall time [s])", "",
+                     "From `PRISMS_PF_TIMER_PATHS=1`. `(untimed)` = parent minus its "
+                     "timed children. Rows below 1 ms in every mode are omitted.", ""]
+            L += ["### {} ref{} ({} cells)".format(problem, ref, "{:,}".format(cells_of(ref))),
+                  "", "| Section | calls | " + " | ".join(modes) + " |",
+                  "|---|---:|" + "---:|" * len(modes)]
+
+            def emit(key, depth):
+                w = walls(key)
+                calls = mean_of(modes[0], key, 2) or next(
+                    (mean_of(m, key, 2) for m in modes if mean_of(m, key, 2)), None)
+                if depth <= 1 or max(x or 0 for x in w) >= 1e-3:
+                    L.append("| {}{} | {} | {} |".format(
+                        "· " * depth, key.rsplit(" > ", 1)[-1],
+                        "-" if calls is None else int(round(calls)),
+                        " | ".join(fmt(x) for x in w)))
+                kids = children.get(key, [])
+                for k in kids:
+                    emit(k, depth + 1)
+                if kids:
+                    rest = []
+                    for i, m in enumerate(modes):
+                        parts = [walls(k)[i] for k in kids]
+                        rest.append(None if w[i] is None else
+                                    w[i] - sum(x for x in parts if x is not None))
+                    if max(abs(x or 0) for x in rest) >= 1e-3:
+                        L.append("| {}(untimed in {}) | | {} |".format(
+                            "· " * (depth + 1), key.rsplit(" > ", 1)[-1],
+                            " | ".join(fmt(x) for x in rest)))
+
+            for root in children.get("", []):
+                emit(root, 0)
+            L.append("")
+        return L
+
     NCU_KEYS = [
         ("Duration", "Duration"), ("Block Size", "Block"),
         ("Registers Per Thread", "Regs"), ("Theoretical Occupancy", "Theo. occ."),
@@ -879,7 +954,7 @@ def main():
     managed = {"DEAL_II_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "PRISMS_PF_C_GPU_VMULT",
                "PRISMS_PF_C_GPU_VERIFY", "PRISMS_PF_D_GPU_CG", "PRISMS_PF_D_JACOBI",
                "PRISMS_PF_E_GPU_EXPLICIT", "PRISMS_PF_C_TEAM_SIZE", "PRISMS_PF_C_PROBE",
-               "PRISMS_PF_C_PROBE_REPEATS"}
+               "PRISMS_PF_C_PROBE_REPEATS", "PRISMS_PF_TIMER_PATHS"}
     a.extra_env = {}
     for item in a.env:
         key, sep, value = item.partition("=")
