@@ -119,5 +119,12 @@ namespace prismspf
       }();
       return value;
     }
+
+    inline int
+    operator_probe_repeats()
+    {
+      return static_cast<int>(
+        read_positive_env("PRISMS_PF_C_PROBE_REPEATS", 500, 1000000));
+    }
   } // namespace ExperimentalGPU
 } // namespace prismspf

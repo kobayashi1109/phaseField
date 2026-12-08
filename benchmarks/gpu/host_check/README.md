@@ -1,4 +1,4 @@
-# Host check of the one-cell-per-thread kernel
+# Host checks (no GPU, deal.II or Kokkos needed)
 
 `test_cell_per_thread.cc` compiles `include/prismspf/solvers/portable_cell_per_thread.h`
 on the CPU with minimal stand-ins for deal.II and Kokkos (`stub/`), and compares the
@@ -15,3 +15,13 @@ g++ -std=c++20 -O2 -Wall -Wextra -I stub -I ../../../include test_cell_per_threa
 
 This checks the arithmetic only; GPU compilation and the CPU/GPU comparison are
 done by the operator probes and `run_sweep.py`.
+
+`test_tuning.cc` compiles `include/prismspf/solvers/portable_operator_tuning.h` and
+calls every switch the solvers and probes use; the argument is the expected kernel
+choice for the current environment.
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -I ../../../include test_tuning.cc -o test_tuning
+./test_tuning automatic && PRISMS_PF_C_TEAM_SIZE=64 ./test_tuning team \
+  && PRISMS_PF_C_KERNEL=thread ./test_tuning thread && PRISMS_PF_C_KERNEL=team ./test_tuning team
+```
