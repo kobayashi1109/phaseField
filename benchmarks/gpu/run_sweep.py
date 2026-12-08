@@ -707,7 +707,8 @@ class Summary:
              "AUTO rows are the baseline GPU runs (`gpu_cg` / `gpu`), or the team-stage "
              "AUTO runs when this sweep has no baseline. "
              "Solver scope: Laplace GPU CG `Linear Solver`, Allen-Cahn "
-             "`E1 GPU RHS and InvM` (200 steps). vs AUTO < 1 means faster.", "",
+             "`E1 GPU RHS and InvM` (200 steps). vs AUTO < 1 means faster. "
+             "Team = thread: one-cell-per-thread kernel (PRISMS_PF_C_KERNEL=thread).", "",
              "| Problem | Ref | Team | colors | n | GPU kernel [ms] | kernel [ns/cell] | "
              "vs AUTO | GPU op [ms] | Solver scope [s] | Iter. | probe | VTU |",
              "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
@@ -727,6 +728,8 @@ class Summary:
                     eff = {r["launch"].get("team_size") for r in rows} - {None}
                     label = team if team != "AUTO" else "AUTO({})".format(
                         ",".join(str(e) for e in sorted(eff)) or "?")
+                    if {r["launch"].get("kernel") for r in rows} == {"thread"}:
+                        label = "thread"
                     k = self.probe(rows, "gpu_kernel_ms")
                     g = self.probe(rows, "gpu_ms")
                     sv = self.timer(rows, scope)

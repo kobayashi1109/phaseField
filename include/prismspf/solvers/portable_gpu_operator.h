@@ -14,6 +14,7 @@
 #include <deal.II/lac/la_parallel_vector.h>
 #include <deal.II/matrix_free/portable_matrix_free.h>
 
+#include <prismspf/solvers/portable_cell_per_thread.h>
 #include <prismspf/solvers/portable_operator_tuning.h>
 
 #include <Kokkos_Core.hpp>
@@ -108,6 +109,20 @@ namespace prismspf
       const unsigned int n_colors = static_cast<unsigned int>(
         matrix_free_.get_colored_graph().size());
 
+      // PRISMS_PF_C_KERNEL=thread: experimental one-cell-per-thread kernel.
+      if (ExperimentalGPU::use_cell_per_thread_kernel())
+        {
+          if constexpr (CellPerThread::is_supported<dim, CellOperation>::value)
+            {
+              apply_cells_per_thread(dst, src, cell_operation, n_colors);
+              return;
+            }
+          else
+            throw std::runtime_error(
+              "PRISMS_PF_C_KERNEL=thread supports 2D PortableScalarPDECell "
+              "operations only.");
+        }
+
       // 0 = Kokkos::AUTO (validated default). PRISMS_PF_C_TEAM_SIZE=N requests
       // N threads per cell team; vector_length stays 1.
       const int team_size = ExperimentalGPU::requested_team_size();
@@ -145,6 +160,56 @@ namespace prismspf
     }
 
   private:
+    // One thread per cell (see portable_cell_per_thread.h). Hanging-node
+    // constraints are rejected once per operation type before the first launch
+    // (the mesh is fixed in the GPU paths: no AMR).
+    template <typename Op = CellOperation>
+    void
+    apply_cells_per_thread(Vector             &dst,
+                           const Vector       &src,
+                           const Op           &cell_operation,
+                           const unsigned int  n_colors) const
+    {
+      using Kernel =
+        CellPerThread::Kernel<dim, degree, Number, typename Op::pde_type>;
+      using RangePolicy =
+        Kokkos::RangePolicy<ExecutionSpace, Kokkos::IndexType<int>>;
+
+      static bool checked = false;
+
+      for (unsigned int color = 0; color < n_colors; ++color)
+        {
+          const auto gpu_data = matrix_free_.get_data(color);
+          if (gpu_data.n_cells == 0)
+            continue;
+
+          if (!checked &&
+              CellPerThread::has_hanging_node_constraints(gpu_data))
+            throw std::runtime_error(
+              "PRISMS_PF_C_KERNEL=thread does not support hanging-node "
+              "constraints.");
+
+          const Kernel kernel{gpu_data,
+                              src.get_values(),
+                              dst.get_values(),
+                              cell_operation.pde};
+
+          if (!checked)
+            std::cout << "[GPU operator] kernel=thread cell_dofs="
+                      << CellOperation::n_local_dofs
+                      << " cells=" << gpu_data.n_cells
+                      << " colors=" << n_colors
+                      << " use_coloring=" << gpu_data.use_coloring
+                      << std::endl;
+
+          Kokkos::parallel_for("prismspf::single_rank_portable_operator_thread",
+                               RangePolicy(ExecutionSpace(), 0,
+                                           static_cast<int>(gpu_data.n_cells)),
+                               kernel);
+        }
+      checked = true;
+    }
+
     // Validate a requested team size and print the effective launch
     // configuration once per cell operation type (one line, key=value).
     // In Kokkos 4.2 (CUDA), AUTO resolves to team_size_recommended().
@@ -173,7 +238,8 @@ namespace prismspf
       const int effective_team_size =
         (requested_team_size == 0) ? recommended_team_size : requested_team_size;
 
-      std::cout << "[GPU operator] cell_dofs=" << CellOperation::n_local_dofs
+      std::cout << "[GPU operator] kernel=team cell_dofs="
+                << CellOperation::n_local_dofs
                 << " cells=" << n_cells << " colors=" << n_colors
                 << " team_size=" << effective_team_size << " requested="
                 << (requested_team_size == 0 ? std::string("AUTO")

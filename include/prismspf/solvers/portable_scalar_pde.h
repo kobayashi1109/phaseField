@@ -64,7 +64,9 @@ namespace prismspf
   };
 
   // PDE must expose static evaluation_flags / integration_flags and
-  // a device-callable operator()(PortableScalarField&) const.
+  // a device-callable operator()(Field&) const. Write it as a template on the
+  // field type so that both kernels (team: PortableScalarField, thread:
+  // CellPerThread::ScalarField) can call it.
   template <int dim, int degree, typename Number, typename PDE>
   struct PortableScalarPDEQuadrature
   {
@@ -88,6 +90,8 @@ namespace prismspf
     using FEEval =
       dealii::Portable::FEEvaluation<dim, degree, degree + 1, 1, Number>;
     using MatrixFree = dealii::Portable::MatrixFree<dim, Number>;
+    // Used by the experimental one-cell-per-thread kernel.
+    using pde_type = PDE;
 
     static constexpr unsigned int n_dofs_1d = degree + 1;
     static constexpr unsigned int n_local_dofs =

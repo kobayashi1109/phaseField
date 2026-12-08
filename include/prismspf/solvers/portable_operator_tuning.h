@@ -9,6 +9,8 @@
 //   PRISMS_PF_C_PROBE_REPEATS   timed repetitions of the probe (default 500)
 //   PRISMS_PF_C_COLORING        0/1, Portable MatrixFree cell coloring
 //                               (default 0: one color, atomic scatter)
+//   PRISMS_PF_C_KERNEL          team (default, deal.II one cell per team) or
+//                               thread (experimental, one cell per thread)
 // The vector length is deliberately not exposed: deal.II 9.6 Portable
 // FEEvaluation uses TeamThreadRange only, so vector lanes > 1 would repeat
 // the same atomic additions and give wrong results.
@@ -85,6 +87,23 @@ namespace prismspf
     portable_coloring_enabled()
     {
       return read_bool_env("PRISMS_PF_C_COLORING", false);
+    }
+
+    // PRISMS_PF_C_KERNEL=thread selects the experimental one-cell-per-thread
+    // kernel (2D scalar PortableScalarPDECell only). Default: team.
+    inline bool
+    use_cell_per_thread_kernel()
+    {
+      static const bool value = []() {
+        const char *env = std::getenv("PRISMS_PF_C_KERNEL");
+        if (env == nullptr || std::strcmp(env, "") == 0 ||
+            std::strcmp(env, "team") == 0)
+          return false;
+        if (std::strcmp(env, "thread") == 0)
+          return true;
+        throw std::runtime_error("PRISMS_PF_C_KERNEL must be team or thread");
+      }();
+      return value;
     }
 
     inline int

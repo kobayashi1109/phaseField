@@ -71,6 +71,9 @@ Run-time switches (defaults reproduce commit `c4fb9e84`):
 | `PRISMS_PF_C_PROBE` | Laplace 1, Allen–Cahn 0 | CPU/GPU operator probe after the solve |
 | `PRISMS_PF_C_PROBE_REPEATS` | 500 | timed repetitions in the probe |
 | `PRISMS_PF_C_COLORING` | 0 | 1 = deal.II Portable MatrixFree cell coloring: one launch per color, plain additions instead of atomics in the scatter |
+| `PRISMS_PF_C_KERNEL` | team | `thread` = experimental one-cell-per-thread kernel (`include/prismspf/solvers/portable_cell_per_thread.h`): 2D scalar `PortableScalarPDECell` only, no hanging nodes; same arithmetic as deal.II 9.6 Portable FEEvaluation |
+
+Device PDE functors (`GpuLHS`, `GpuRHS`) take the field as a template parameter (`template <typename ScalarField> operator()(ScalarField &field) const`) so that both kernels can call them.
 
 `run_sweep.py --env KEY=VALUE` passes such a switch to every run (for example `--env PRISMS_PF_C_COLORING=1`), and `--team-sizes` accepts `AUTO` next to integers.
 

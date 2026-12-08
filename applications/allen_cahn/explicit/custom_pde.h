@@ -127,8 +127,11 @@ public:
 
     static constexpr auto integration_flags = evaluation_flags;
 
+    // Template on the field type: PortableScalarField (team kernel) or
+    // CellPerThread::ScalarField (PRISMS_PF_C_KERNEL=thread). Same formula.
+    template <typename ScalarField>
     DEAL_II_HOST_DEVICE void
-    operator()(PortableScalarField<dim, degree, number> &field) const
+    operator()(ScalarField &field) const
     {
       const number n_val = field.get_value();
       const auto n_grad = field.get_gradient();
