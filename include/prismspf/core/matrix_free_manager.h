@@ -18,6 +18,10 @@
 
 #include <prismspf/config.h>
 
+#ifdef PRISMS_PF_GPU
+#  include <deal.II/matrix_free/portable_matrix_free.h>
+#endif
+
 PRISMS_PF_BEGIN_NAMESPACE
 
 /**
@@ -79,6 +83,14 @@ public:
   [[nodiscard]] const MatrixFree<dim, number> &
   get_mg_generic_matrix_free(unsigned int relative_level) const;
 
+#ifdef PRISMS_PF_GPU
+  /**
+   * @brief Get the Portable MatrixFree object for a scalar field on the active mesh.
+   */
+  [[nodiscard]] const dealii::Portable::MatrixFree<dim, number> &
+  get_portable_matrix_free(unsigned int field_index) const;
+#endif
+
   [[nodiscard]] std::vector<std::shared_ptr<const dealii::Utilities::MPI::Partitioner>>
   get_block_partitioners(const std::set<unsigned int> &field_indices) const;
 
@@ -115,6 +127,22 @@ private:
    * @brief Generic Matrix-free object with a scalar and vector entry on each level.
    */
   std::vector<MatrixFree<dim, number>> generic_matrix_free_levels;
+
+#ifdef PRISMS_PF_GPU
+  /**
+   * @brief Portable MatrixFree object for each field on the active mesh.
+   *
+   * deal.II 9.6 Portable::MatrixFree takes one DoFHandler and supports only scalar
+   * elements, so one object is created for each scalar field. The entries for vector
+   * fields are left uninitialized.
+   */
+  std::vector<dealii::Portable::MatrixFree<dim, number>> portable_matrix_free;
+
+  /**
+   * @brief Whether the Portable MatrixFree object of each field is initialized.
+   */
+  std::vector<bool> portable_matrix_free_initialized;
+#endif
 };
 
 template <unsigned int dim, typename number>
@@ -155,6 +183,40 @@ MatrixFreeManager<dim, number>::reinit(
                                  {&generic_constraints[0], &generic_constraints[1]}),
                                SystemWide<dim, degree>::quadrature_matrix_free);
   }
+#ifdef PRISMS_PF_GPU
+  {
+    using PortableAdditionalData =
+      typename dealii::Portable::MatrixFree<dim, number>::AdditionalData;
+    static const PortableAdditionalData portable_additional_data(
+      dealii::update_values | dealii::update_gradients | dealii::update_hessians |
+      dealii::update_JxW_values | dealii::update_quadrature_points);
+
+    const std::vector<const dealii::DoFHandler<dim> *> &field_dof_handlers =
+      dof_manager.get_field_dof_handlers();
+    const std::vector<const dealii::AffineConstraints<number> *> field_constraints =
+      constraint_manager.get_field_constraints();
+
+    // Reinit Portable MatrixFree for each scalar field on the active mesh
+    portable_matrix_free.clear();
+    portable_matrix_free.resize(field_dof_handlers.size());
+    portable_matrix_free_initialized.assign(field_dof_handlers.size(), false);
+    for (unsigned int field_index = 0; field_index < field_dof_handlers.size();
+         ++field_index)
+      {
+        if (field_dof_handlers[field_index]->get_fe().n_components() != 1)
+          {
+            continue;
+          }
+        portable_matrix_free[field_index].reinit(
+          SystemWide<dim, degree>::mapping,
+          *field_dof_handlers[field_index],
+          *field_constraints[field_index],
+          SystemWide<dim, degree>::quadrature_matrix_free,
+          portable_additional_data);
+        portable_matrix_free_initialized[field_index] = true;
+      }
+  }
+#endif
   const unsigned int num_levels = dof_manager.has_mg() ? dof_manager.num_levels() : 0;
   shared_matrix_free_levels.resize(num_levels);
   generic_matrix_free_levels.resize(num_levels);
@@ -239,6 +301,19 @@ MatrixFreeManager<dim, number>::get_mg_generic_matrix_free(
 {
   return generic_matrix_free_levels[relative_level];
 }
+
+#ifdef PRISMS_PF_GPU
+template <unsigned int dim, typename number>
+const dealii::Portable::MatrixFree<dim, number> &
+MatrixFreeManager<dim, number>::get_portable_matrix_free(unsigned int field_index) const
+{
+  Assert(field_index < portable_matrix_free.size(),
+         dealii::ExcIndexRange(field_index, 0, portable_matrix_free.size()));
+  Assert(portable_matrix_free_initialized[field_index],
+         dealii::ExcMessage("Portable MatrixFree is only initialized for scalar fields"));
+  return portable_matrix_free[field_index];
+}
+#endif
 
 template <unsigned int dim, typename number>
 std::vector<std::shared_ptr<const dealii::Utilities::MPI::Partitioner>>

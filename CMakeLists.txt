@@ -142,6 +142,12 @@ if(PRISMS_PF_ADDITIONAL_DEGREES)
 else()
   set(_additional_degrees "")
 endif()
+# deal.II Portable::MatrixFree is only available in 2D and 3D
+if(PRISMS_PF_GPU)
+  set(_space_dimensions "2; 3")
+else()
+  set(_space_dimensions "1; 2; 3")
+endif()
 configure_file(cmake/templates.in cmake/templates @ONLY)
 
 # TODO: Move this
