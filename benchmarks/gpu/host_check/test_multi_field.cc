@@ -4,6 +4,9 @@
 // 2. With two fields and the coupled Allen-Cahn/Cahn-Hilliard formula it must
 //    match a direct (non sum-factorized) evaluation of the same weak form.
 // 3. Swapping the two source fields must change the result (sensitivity).
+// 4. MultiIOKernel (separate inputs and outputs): equal to MultiKernel for
+//    the explicit formula, and correct for the implicit Cahn-Hilliard
+//    Jacobian (inputs change(c), change(mu), c; outputs c, mu).
 // Stub headers stand in for deal.II/Kokkos (see README.md).
 #define PRISMS_PF_GPU
 #include <prismspf/solvers/portable_multi_field.h>
@@ -116,6 +119,63 @@ struct Coupled
     field.set_gradient_term(0, c_grad);
     field.set_value_term(1, n_val);
     field.set_gradient_term(1, n_grad);
+  }
+};
+
+// Implicit Cahn-Hilliard Jacobian (same formula as compute_lhs of
+// applications/cahn_hilliard/implicit). Inputs: 0 = change(c),
+// 1 = change(mu), 2 = c. Outputs: 0 = c, 1 = mu.
+struct ChLhs
+{
+  double                 dt, Mc, Kc, Wc;
+  static constexpr Flags evaluation_flags  = value_and_gradient;
+  static constexpr Flags integration_flags = value_and_gradient;
+
+  static void
+  terms(const ChLhs  &p,
+        double        dc,
+        const double *dc_grad,
+        double        dmu,
+        const double *dmu_grad,
+        double        c,
+        double       &v0,
+        double       *g0,
+        double       &v1,
+        double       *g1)
+  {
+    const double j_c_c   = -dc;
+    const double j_mu_c  = -p.Wc * (0.5 + 3.0 * (c * (c - 1.0))) * dc;
+    const double j_mu_mu = dmu;
+    v0                   = -j_c_c;
+    v1                   = -j_mu_c - j_mu_mu;
+    for (int d = 0; d < 2; ++d)
+      {
+        g0[d] = p.dt * p.Mc * dmu_grad[d];
+        g1[d] = p.Kc * dc_grad[d];
+      }
+  }
+
+  template <typename F>
+  void
+  operator()(F &field) const
+  {
+    const double dc   = field.get_value(0);
+    const auto   dcg  = field.get_gradient(0);
+    const double dmu  = field.get_value(1);
+    const auto   dmug = field.get_gradient(1);
+    const double c    = field.get_value(2);
+    const double a[2] = {dcg[0], dcg[1]}, b[2] = {dmug[0], dmug[1]};
+    double       v0, v1, g0[2], g1[2];
+    terms(*this, dc, a, dmu, b, c, v0, g0, v1, g1);
+    typename F::Gradient G0, G1;
+    G0[0] = g0[0];
+    G0[1] = g0[1];
+    G1[0] = g1[0];
+    G1[1] = g1[1];
+    field.set_value_term(0, v0);
+    field.set_gradient_term(0, G0);
+    field.set_value_term(1, v1);
+    field.set_gradient_term(1, G1);
   }
 };
 
@@ -333,6 +393,126 @@ coupled_error(bool gauss, bool swap_sources)
   return std::sqrt(e / s2);
 }
 
+// MultiIOKernel with 2 inputs / 2 outputs and the explicit coupled formula
+// must equal MultiKernel bit for bit (all terms are set).
+template <int degree>
+double
+io_vs_multi_difference()
+{
+  const Setup   s = make_setup<degree>(false, 77 + degree);
+  const Coupled pde{0.01, 1.0, 150.0, 0.3};
+  const auto    c_src = random_vector(31, 0.0, 0.2), n_src = random_vector(32, -0.1, 1.1);
+  std::vector<double> a0(ndofs, 0), a1(ndofs, 0), b0(ndofs, 0), b1(ndofs, 0);
+  prismspf::CellPerThread::MultiKernel<2, degree, 2, double, Coupled> km{s.d, {}, {}, pde};
+  prismspf::CellPerThread::MultiIOKernel<2, degree, 2, 2, double, Coupled> ki{s.d, {}, {}, pde};
+  km.src[0] = ki.src[0] = c_src.data();
+  km.src[1] = ki.src[1] = n_src.data();
+  km.dst[0]             = a0.data();
+  km.dst[1]             = a1.data();
+  ki.dst[0]             = b0.data();
+  ki.dst[1]             = b1.data();
+  for (int c = 0; c < nc; ++c)
+    {
+      km(c);
+      ki(c);
+    }
+  double e = 0;
+  for (int i = 0; i < ndofs; ++i)
+    e = std::max({e, std::fabs(a0[i] - b0[i]), std::fabs(a1[i] - b1[i])});
+  return e;
+}
+
+// MultiIOKernel with the implicit Cahn-Hilliard Jacobian (3 inputs, 2
+// outputs) vs a direct evaluation. swap: pass c as change(c) (sensitivity).
+template <int degree>
+double
+ch_lhs_error(bool gauss, bool swap)
+{
+  constexpr int n = degree + 1, nq = n * n;
+  const Setup   s = make_setup<degree>(gauss, 55 + degree + 10 * gauss);
+  const auto   &d = s.d;
+  const ChLhs   pde{5e-4, 1.0, 1.5, 16.0};
+  const auto    dc = random_vector(41, -1.0, 1.0), dmu = random_vector(42, -1.0, 1.0),
+             c = random_vector(43, 0.0, 1.0);
+
+  std::vector<double> o0(ndofs, 0.0), o1(ndofs, 0.0);
+  prismspf::CellPerThread::MultiIOKernel<2, degree, 3, 2, double, ChLhs> k{d, {}, {}, pde};
+  k.src[0] = swap ? c.data() : dc.data();
+  k.src[1] = dmu.data();
+  k.src[2] = swap ? dc.data() : c.data();
+  k.dst[0] = o0.data();
+  k.dst[1] = o1.data();
+  for (int cell = 0; cell < nc; ++cell)
+    k(cell);
+
+  std::vector<double> r0(ndofs, 0.0), r1(ndofs, 0.0);
+  const auto         &sup = s.sup;
+  const auto         &qp  = s.qp;
+  for (int cell = 0; cell < nc; ++cell)
+    {
+      const std::vector<double> *in[3] = {&dc, &dmu, &c};
+      double                     u[3][nq];
+      for (int f = 0; f < 3; ++f)
+        for (int i = 0; i < nq; ++i)
+          u[f][i] = (*in[f])[d.local_to_global(cell, i)];
+      double rr0[nq] = {}, rr1[nq] = {};
+      for (int qy = 0; qy < n; ++qy)
+        for (int qx = 0; qx < n; ++qx)
+          {
+            const int q = qx + n * qy;
+            double    v[3] = {}, gr[3][2] = {};
+            for (int b = 0; b < n; ++b)
+              for (int a = 0; a < n; ++a)
+                {
+                  const double phi  = lag(sup, a, qp[qx]) * lag(sup, b, qp[qy]);
+                  const double dphx = dlag(sup, a, qp[qx]) * lag(sup, b, qp[qy]);
+                  const double dphy = lag(sup, a, qp[qx]) * dlag(sup, b, qp[qy]);
+                  for (int f = 0; f < 3; ++f)
+                    {
+                      v[f] += phi * u[f][a + n * b];
+                      gr[f][0] += dphx * u[f][a + n * b];
+                      gr[f][1] += dphy * u[f][a + n * b];
+                    }
+                }
+            auto   M = [&](int i, int j) { return d.inv_jacobian(cell, q, i, j); };
+            double g[3][2];
+            for (int f = 0; f < 3; ++f)
+              for (int d1 = 0; d1 < 2; ++d1)
+                g[f][d1] = M(0, d1) * gr[f][0] + M(1, d1) * gr[f][1];
+            double v0, v1, g0[2], g1[2];
+            ChLhs::terms(pde, v[0], g[0], v[1], g[1], v[2], v0, g0, v1, g1);
+            const double w = d.JxW(cell, q);
+            double       s0[2], s1[2];
+            for (int d1 = 0; d1 < 2; ++d1)
+              {
+                s0[d1] = (M(d1, 0) * g0[0] + M(d1, 1) * g0[1]) * w;
+                s1[d1] = (M(d1, 0) * g1[0] + M(d1, 1) * g1[1]) * w;
+              }
+            for (int b = 0; b < n; ++b)
+              for (int a = 0; a < n; ++a)
+                {
+                  const double phi  = lag(sup, a, qp[qx]) * lag(sup, b, qp[qy]);
+                  const double dphx = dlag(sup, a, qp[qx]) * lag(sup, b, qp[qy]);
+                  const double dphy = lag(sup, a, qp[qx]) * dlag(sup, b, qp[qy]);
+                  rr0[a + n * b] += v0 * w * phi + s0[0] * dphx + s0[1] * dphy;
+                  rr1[a + n * b] += v1 * w * phi + s1[0] * dphx + s1[1] * dphy;
+                }
+          }
+      for (int i = 0; i < nq; ++i)
+        {
+          r0[d.local_to_global(cell, i)] += rr0[i];
+          r1[d.local_to_global(cell, i)] += rr1[i];
+        }
+    }
+  double e = 0, s2 = 0;
+  for (int i = 0; i < ndofs; ++i)
+    {
+      e += (o0[i] - r0[i]) * (o0[i] - r0[i]) + (o1[i] - r1[i]) * (o1[i] - r1[i]);
+      s2 += r0[i] * r0[i] + r1[i] * r1[i];
+    }
+  return std::sqrt(e / s2);
+}
+
 int
 main()
 {
@@ -354,6 +534,12 @@ main()
   check("2 fields coupled AC-CH, Q2 GL (rel. L2)", coupled_error<2>(false, false), 1e-13, true);
   check("2 fields coupled AC-CH, Q2 Gauss (rel. L2)", coupled_error<2>(true, false), 1e-13, true);
   check("sensitivity: swapped fields (must fail)", coupled_error<2>(false, true), 1e-13, false);
+  check("IO kernel (2 in / 2 out) = multi kernel, Q1 (max abs)", io_vs_multi_difference<1>(), 0.0, true);
+  check("IO kernel (2 in / 2 out) = multi kernel, Q2 (max abs)", io_vs_multi_difference<2>(), 0.0, true);
+  check("IO kernel CH Jacobian (3 in / 2 out), Q1 GL", ch_lhs_error<1>(false, false), 1e-13, true);
+  check("IO kernel CH Jacobian (3 in / 2 out), Q2 GL", ch_lhs_error<2>(false, false), 1e-13, true);
+  check("IO kernel CH Jacobian (3 in / 2 out), Q2 Gauss", ch_lhs_error<2>(true, false), 1e-13, true);
+  check("sensitivity: change(c) and c swapped (must fail)", ch_lhs_error<2>(false, true), 1e-13, false);
   std::printf("%s\n", fails ? "TEST FAILED" : "ALL CHECKS PASSED");
   return fails;
 }

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GNU Lesser General Public Version 2.1
 
 #include <prismspf/core/pde_operator_base.h>
+
+#ifdef PRISMS_PF_GPU
+#  include <prismspf/solvers/portable_multi_field_operator.h>
+#endif
 #include <prismspf/core/type_enums.h>
 
 #include <random>
@@ -165,6 +169,90 @@ private:
         variable_list.set_gradient_term(1, j_mu_c_vec);
       }
   }
+
+#ifdef PRISMS_PF_GPU
+  using DeviceVector = typename PDEOperatorBase<dim, degree, number>::DeviceVector;
+
+public:
+  // Public for CUDA/Kokkos-generated kernel registration code.
+  // Device-callable version of compute_lhs() for solve block 0 (the Newton
+  // Jacobian applied to the change of c and mu). Inputs: 0 = change(c),
+  // 1 = change(mu), 2 = c (Current). Outputs: 0 = c, 1 = mu.
+  struct GpuLHS
+  {
+    number dt;
+    number Mc;
+    number Kc;
+    number Wc;
+
+    // deal.II 9.6's EvaluationFlags::operator| is not constexpr.
+    static constexpr auto integration_flags =
+      static_cast<decltype(dealii::EvaluationFlags::values)>(
+        static_cast<unsigned int>(dealii::EvaluationFlags::values) |
+        static_cast<unsigned int>(dealii::EvaluationFlags::gradients));
+
+    // Same formula and order of operations as compute_lhs() above.
+    template <typename MultiIOField>
+    DEAL_II_HOST_DEVICE void
+    operator()(MultiIOField &field) const
+    {
+      const number delta_c_val   = field.get_value(0);
+      const auto   delta_c_grad  = field.get_gradient(0);
+      const number delta_mu_val  = field.get_value(1);
+      const auto   delta_mu_grad = field.get_gradient(1);
+      const number c_val         = field.get_value(2);
+
+      const number j_c_c_val  = (-delta_c_val);
+      const auto   j_c_mu_vec = (dt * Mc * delta_mu_grad);
+
+      const number j_mu_c_val =
+        -Wc * (number(0.5) + number(3.0) * (c_val * (c_val - number(1.0)))) *
+        delta_c_val;
+      const auto j_mu_c_vec = Kc * delta_c_grad;
+
+      const number j_mu_mu_val = delta_mu_val;
+
+      field.set_value_term(0, -j_c_c_val);
+      field.set_gradient_term(0, j_c_mu_vec);
+      field.set_value_term(1, -j_mu_c_val - j_mu_mu_val);
+      field.set_gradient_term(1, j_mu_c_vec);
+    }
+  };
+
+private:
+  bool
+  supports_gpu_lhs_block(unsigned int solve_block_id) const override
+  {
+    return solve_block_id == 0;
+  }
+
+  bool
+  compute_gpu_lhs_block(unsigned int                             solve_block_id,
+                        const std::vector<unsigned int>         &field_indices,
+                        const MatrixFreeManager<dim, number>    &manager,
+                        const SimulationTimer                   &sim_timer,
+                        const std::vector<DeviceVector *>       &dst,
+                        const std::vector<const DeviceVector *> &src,
+                        const std::vector<const DeviceVector *> &state) const override
+  {
+    if (solve_block_id != 0 || field_indices != std::vector<unsigned int>{0, 1} ||
+        dst.size() != 2 || src.size() != 2 || state.size() != 2)
+      return false;
+
+    SingleRankPortableMultiIOOperator<dim, degree, 3, 2, number, GpuLHS> gpu_operator(
+      manager.get_portable_shared_matrix_free(field_indices[0]));
+
+    const GpuLHS pde{static_cast<number>(sim_timer.get_timestep()),
+                     McV[0],
+                     KcV[0],
+                     WcV[0]};
+
+    *dst[0] = number(0);
+    *dst[1] = number(0);
+    gpu_operator.apply_cells({dst[0], dst[1]}, {src[0], src[1], state[0]}, pde);
+    return true;
+  }
+#endif
 
   ScalarValue McV;
   ScalarValue KcV;

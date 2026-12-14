@@ -23,6 +23,18 @@ g++ -std=c++20 -O2 -Wall -Wextra -I stub -I ../../../include test_multi_field.cc
 ./test_multi_field
 ```
 
+`test_multi_field.cc` also checks the multi-input/output kernel (`MultiIOKernel`, used for
+the implicit Cahn–Hilliard Jacobian: inputs change(c), change(mu), c; outputs c, mu).
+
+`test_block_bicgstab.cc` checks `block_bicgstab_solve()` (`portable_block_bicgstab.h`, the
+port of deal.II 9.6 SolverBicgstab used on the GPU) on a small nonsymmetric 2x2-block system
+against a dense direct solve (needs no stubs):
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -I ../../../include test_block_bicgstab.cc -o test_block_bicgstab
+./test_block_bicgstab
+```
+
 This checks the arithmetic only; GPU compilation and the CPU/GPU comparison are
 done by the operator probes and `run_sweep.py`.
 

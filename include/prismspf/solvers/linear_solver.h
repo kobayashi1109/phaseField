@@ -17,9 +17,15 @@
 #ifdef PRISMS_PF_GPU
 #  include <prismspf/solvers/portable_native_cg.h>
 #include <prismspf/solvers/portable_native_pcg.h>
+#  include <prismspf/solvers/portable_block_bicgstab.h>
+#  include <prismspf/solvers/portable_device_vector.h>
+#  include <Kokkos_Core.hpp>
+#  include <array>
 #  include <cstdlib>
 #  include <cstring>
 #  include <iostream>
+#  include <limits>
+#  include <vector>
 #endif
 #include <prismspf/solvers/solver_base.h>
 
@@ -302,6 +308,9 @@ public:
   reinit() override
   {
     SolverBase<dim, degree, number>::reinit();
+#ifdef PRISMS_PF_GPU
+    gpu_block_linear_state.reset();
+#endif
     rhs_vector.reinit(solutions.get_solution_full_vector());
 
     inhomogeneous_values.reinit(solutions.get_solution_full_vector());
@@ -433,6 +442,201 @@ public:
   }
 #endif  // PRISMS_PF_D_GPU_CG
 
+#ifdef PRISMS_PF_GPU
+  // Experimental D-stage GPU BiCGStab for a block with two scalar fields
+  // (e.g. c and mu of the implicit Cahn-Hilliard example), bridge mode:
+  // b, the initial x and the Current values of the block's fields are copied
+  // to the GPU, BiCGStab runs there (same algorithm as deal.II 9.6
+  // SolverBicgstab with no preconditioner), and x is copied back. The LHS is
+  // the PDE's compute_gpu_lhs_block(), scaled like the CPU MFOperator.
+  // Opt-in with PRISMS_PF_D_GPU_BICGSTAB=1; unsupported cases are errors.
+  using GpuVectorOps = DeviceVectorOps<number>;
+  using GpuBlock2    = BlockVectorOf<GpuVectorOps, 2>;
+  using GpuDeviceVector =
+    typename PDEOperatorBase<dim, degree, number>::DeviceVector;
+
+  struct GPUBlockLinearState
+  {
+    std::vector<unsigned int>     field_indices;
+    GpuBlock2                     b;
+    GpuBlock2                     x;
+    std::array<GpuDeviceVector, 2> state;
+    GpuDeviceVector               scaling;
+    bool                          scale = false;
+  };
+
+  std::unique_ptr<GPUBlockLinearState> gpu_block_linear_state;
+
+  // Device LHS for BiCGStab: dst = D * J(src), D = inverse sqrt mass when
+  // the CPU MFOperator scales (tolerance type other than AbsoluteResidual).
+  struct GpuBlockLhs
+  {
+    const PDEOperatorBase<dim, degree, number> *pde;
+    unsigned int                                solve_block_id;
+    const std::vector<unsigned int>            *field_indices;
+    const MatrixFreeManager<dim, number>       *manager;
+    const SimulationTimer                      *sim_timer;
+    const GPUBlockLinearState                  *gpu;
+
+    void
+    vmult(GpuBlock2 &dst, const GpuBlock2 &src) const
+    {
+      std::vector<GpuDeviceVector *>       d = {&dst.block(0).vector(),
+                                                &dst.block(1).vector()};
+      std::vector<const GpuDeviceVector *> s = {&src.block(0).vector(),
+                                                &src.block(1).vector()};
+      std::vector<const GpuDeviceVector *> st = {&gpu->state[0], &gpu->state[1]};
+      if (!pde->compute_gpu_lhs_block(
+            solve_block_id, *field_indices, *manager, *sim_timer, d, s, st))
+        throw std::runtime_error("D GPU BiCGStab: PDE rejected the GPU block LHS");
+      if (gpu->scale)
+        {
+          dst.block(0).scale(gpu->scaling);
+          dst.block(1).scale(gpu->scaling);
+        }
+    }
+  };
+
+  bool
+  try_gpu_bicgstab_block(BlockVector<number> &b_vector, BlockVector<number> &x_vector)
+  {
+    const char *env = std::getenv("PRISMS_PF_D_GPU_BICGSTAB");
+    if (env == nullptr || std::strcmp(env, "1") != 0 ||
+        solve_block.field_indices.size() < 2)
+      return false;
+
+    const auto &pde        = solve_context->get_pde_operator();
+    const auto &attributes = solve_context->get_field_attributes();
+    const auto &manager    = solve_context->get_matrix_free_manager();
+    AssertThrow(lin_params().solver_type == "bicgstab" &&
+                  lin_params().preconditioner == None &&
+                  solve_block.field_indices.size() == 2 && b_vector.n_blocks() == 2 &&
+                  x_vector.n_blocks() == 2 &&
+                  !solve_context->get_user_inputs().spatial_discretization.has_adaptivity &&
+                  pde.supports_gpu_lhs_block(solve_block.id),
+                dealii::ExcMessage(
+                  "D GPU BiCGStab requires bicgstab, preconditioner=None, two scalar "
+                  "fields in the block, no AMR and a GPU block LHS in the PDE"));
+
+    const std::vector<unsigned int> field_indices(solve_block.field_indices.begin(),
+                                                  solve_block.field_indices.end());
+    const auto &mf_first = manager.get_portable_shared_matrix_free(field_indices[0]);
+    for (const unsigned int field_index : field_indices)
+      AssertThrow(attributes[field_index].field_type == TensorRank::Scalar &&
+                    manager.get_shared_matrix_free()
+                        .get_affine_constraints(field_index)
+                        .n_constraints() == 0 &&
+                    &manager.get_portable_shared_matrix_free(field_index)
+                        .get_dof_handler() == &mf_first.get_dof_handler(),
+                  dealii::ExcMessage("D GPU BiCGStab requires unconstrained scalar "
+                                     "fields that share one DoFHandler"));
+    const auto partitioner = mf_first.get_vector_partitioner();
+    AssertThrow(partitioner != nullptr && partitioner->n_mpi_processes() == 1 &&
+                  partitioner->n_ghost_indices() == 0 &&
+                  partitioner->n_import_indices() == 0,
+                dealii::ExcMessage(
+                  "D GPU BiCGStab requires one MPI rank and zero ghost/import DoFs"));
+
+    using DeviceSpace = dealii::MemorySpace::Default::kokkos_space;
+    using Unmanaged   = Kokkos::MemoryTraits<Kokkos::Unmanaged>;
+    using DeviceWrite = Kokkos::View<number *, DeviceSpace, Unmanaged>;
+    using DeviceRead  = Kokkos::View<const number *, DeviceSpace, Unmanaged>;
+    using HostWrite   = Kokkos::View<number *, Kokkos::HostSpace, Unmanaged>;
+    using HostRead    = Kokkos::View<const number *, Kokkos::HostSpace, Unmanaged>;
+
+    const std::size_t n = static_cast<std::size_t>(partitioner->locally_owned_size());
+    AssertThrow(n > 0 && n <= static_cast<std::size_t>(std::numeric_limits<int>::max()),
+                dealii::ExcMessage("D GPU BiCGStab: invalid vector size"));
+    for (unsigned int f = 0; f < 2; ++f)
+      AssertThrow(b_vector.block(f).locally_owned_size() == n &&
+                    x_vector.block(f).locally_owned_size() == n &&
+                    solutions.get_solution_vector(field_indices[f]).locally_owned_size() ==
+                      n,
+                  dealii::ExcMessage("D GPU BiCGStab: host/device sizes differ"));
+
+    // Fixed mesh: allocate once; reinit() invalidates the cache.
+    if (!gpu_block_linear_state)
+      {
+        Timer::Scope setup_scope("D GPU BiCGStab Setup");
+        auto         gpu  = std::make_unique<GPUBlockLinearState>();
+        gpu->field_indices = field_indices;
+        for (unsigned int f = 0; f < 2; ++f)
+          {
+            const auto &mf = manager.get_portable_shared_matrix_free(field_indices[f]);
+            mf.initialize_dof_vector(gpu->b.block(f).vector());
+            mf.initialize_dof_vector(gpu->x.block(f).vector());
+            mf.initialize_dof_vector(gpu->state[f]);
+          }
+        gpu->scale = lin_params().tolerance_type != AbsoluteResidual;
+        mf_first.initialize_dof_vector(gpu->scaling);
+        if (gpu->scale)
+          {
+            const auto &host_scaling =
+              solve_context->get_invm_manager().get_invm_sqrt(TensorRank::Scalar);
+            AssertThrow(host_scaling.locally_owned_size() == n,
+                        dealii::ExcMessage("D GPU BiCGStab: scaling size differs"));
+            Kokkos::deep_copy(DeviceWrite(gpu->scaling.get_values(), n),
+                              HostRead(host_scaling.get_values(), n));
+          }
+        Kokkos::fence();
+        gpu_block_linear_state = std::move(gpu);
+        std::cout << "[GPU BiCGStab] D-stage single-rank GPU BiCGStab, fields "
+                  << field_indices[0] << " " << field_indices[1] << ", DoFs per field "
+                  << n << (gpu_block_linear_state->scale ? ", scaled LHS" : "")
+                  << std::endl;
+      }
+    auto &gpu = *gpu_block_linear_state;
+    AssertThrow(gpu.field_indices == field_indices,
+                dealii::ExcMessage("D GPU BiCGStab: cached layout changed"));
+
+    {
+      Timer::Scope copy_scope("D H2D");
+      for (unsigned int f = 0; f < 2; ++f)
+        {
+          Kokkos::deep_copy(DeviceWrite(gpu.b.block(f).vector().get_values(), n),
+                            HostRead(b_vector.block(f).get_values(), n));
+          Kokkos::deep_copy(DeviceWrite(gpu.x.block(f).vector().get_values(), n),
+                            HostRead(x_vector.block(f).get_values(), n));
+          Kokkos::deep_copy(
+            DeviceWrite(gpu.state[f].get_values(), n),
+            HostRead(solutions.get_solution_vector(field_indices[f]).get_values(), n));
+        }
+      Kokkos::fence();
+    }
+
+    const GpuBlockLhs lhs{&pde,
+                          solve_block.id,
+                          &gpu.field_indices,
+                          &manager,
+                          &solve_context->get_simulation_timer(),
+                          &gpu};
+    bool converged = false;
+    {
+      Timer::Scope solve_scope("D GPU BiCGStab");
+      converged = block_bicgstab_solve(lhs,
+                                       gpu.x,
+                                       gpu.b,
+                                       linear_solver_control,
+                                       lin_params().bicgstab_parameters.exact_residual,
+                                       lin_params().bicgstab_parameters.breakdown);
+      Kokkos::fence();
+    }
+
+    {
+      Timer::Scope copy_scope("D D2H");
+      for (unsigned int f = 0; f < 2; ++f)
+        Kokkos::deep_copy(HostWrite(x_vector.block(f).get_values(), n),
+                          DeviceRead(gpu.x.block(f).vector().get_values(), n));
+      Kokkos::fence();
+    }
+
+    if (!converged)
+      throw dealii::SolverControl::NoConvergence(linear_solver_control.last_step(),
+                                                 linear_solver_control.last_value());
+    return true;
+  }
+#endif
+
   int
   do_linear_solve(BlockVector<number>             &b_vector,
                   MFOperator<dim, degree, number> &lhs_matrix,
@@ -450,6 +654,10 @@ public:
 #endif
         if (lin_params().preconditioner == None)
         {
+        #ifdef PRISMS_PF_GPU
+          if (!try_gpu_bicgstab_block(b_vector, x_vector))
+          {
+        #endif
         #ifdef PRISMS_PF_GPU
             const char *jacobi_env =
                 std::getenv("PRISMS_PF_D_JACOBI");
@@ -508,6 +716,9 @@ public:
                     b_vector,
                     dealii::PreconditionIdentity());
             }
+        #ifdef PRISMS_PF_GPU
+          }
+        #endif
         }
         else if (lin_params().preconditioner == Chebyshev)
           {

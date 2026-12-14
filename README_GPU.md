@@ -92,6 +92,16 @@ An explicit block with several scalar fields (here `c` and `n`) runs on the GPU 
 nohup bash benchmarks/gpu/run_multifield_check.sh > multifield.log 2>&1 &
 ```
 
+## Multi-field implicit check (implicit Cahn–Hilliard, GPU BiCGStab)
+
+A Newton block with two scalar fields (here `c` and `mu`) can solve its linear systems on the GPU with `PRISMS_PF_D_GPU_BICGSTAB=1` (bridge mode: the right-hand side, the initial guess and the current values of the two fields are copied to the GPU for each linear solve, and the solution is copied back). The solver is a port of deal.II 9.6 `SolverBicgstab` without preconditioner (`portable_block_bicgstab.h`); the Jacobian is applied by the multi-input/output kernel (`MultiIOKernel`) through the application's `compute_gpu_lhs_block()` (see `applications/cahn_hilliard/implicit/custom_pde.h`). The Newton residual is still computed on the CPU. Requirements: solver type `bicgstab`, preconditioner none, two unconstrained scalar fields sharing one DoFHandler, no AMR, one MPI rank.
+
+```bash
+nohup bash benchmarks/gpu/run_implicit_multifield_check.sh > implicit.log 2>&1 &
+```
+
+runs `benchmarks/gpu/cahn_hilliard_implicit.prm` on the CPU and with the GPU BiCGStab, compares the VTU outputs (c, mu, f_tot) and prints the Newton/linear iteration counts and timers.
+
 ## Validation and limitations
 
 The single-field examples use the same numerical formulation as the CPU version. The Jacobi inverse diagonal and lumped inverse mass vector are prepared on the CPU; their application is on the GPU. The explicit solver retains its primary solution on the GPU and synchronizes it for CPU postprocessing and output. Single MPI rank only; fixed meshes; no AMR or multi-GPU support; several coupled primary scalar fields are supported only within one explicit block (see above) in the resident explicit path. The CPU comparison runs use the CPU execution path of the same GPU-enabled build.

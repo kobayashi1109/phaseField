@@ -1,0 +1,50 @@
+# Implicit Cahn-Hilliard (c and mu in one Newton block, BiCGStab) for the
+# multi-field GPU linear solve check. Same model and constants as
+# applications/cahn_hilliard/implicit, but with a uniform mesh (no AMR), the
+# deterministic sphere initial condition, a short run, and tight tolerances
+# so that CPU and GPU results can be compared at the VTU output precision.
+set mesh type = rectangular
+
+subsection Rectangular mesh
+  set x size = 100
+  set y size = 100
+  set z size = 100
+end
+
+# 2^6 = 64 cells per direction, Q2: 129^2 = 16,641 DoFs per field
+set global refinement = 6
+set max refinement = 6
+set min refinement = 6
+set mesh adaptivity = false
+
+set time step = 5.0e-4
+set number steps = 100
+
+subsection output
+  set condition = EQUAL_SPACING
+  set number = 4
+end
+
+set Model constant McV = 1.0, DOUBLE
+set Model constant KcV = 1.5, DOUBLE
+set Model constant WcV = 16.0, DOUBLE
+
+# 1: spheres (deterministic)
+set Model constant ic_type = 1, INT
+set Model constant c0 = 0.50, DOUBLE
+set Model constant icamplitude = 0.1, DOUBLE
+
+subsection linear solver parameters: 0
+  set solver_ids               = 0
+  set solver type              = bicgstab
+  set max iterations           = 10000
+  set tolerance type           = RMSEPerField
+  set tolerance value          = 1.0e-10
+end
+
+subsection newton solver parameters: 0
+  set solver_ids               = 0
+  set max iterations           = 100
+  set step size                = 1.0
+  set tolerance value          = 1.0e-10
+end

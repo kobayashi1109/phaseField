@@ -111,6 +111,31 @@ public:
     return false;
   }
 
+  // Multi-field Newton/linear blocks: GPU action of the LHS (Jacobian) on the
+  // change of every field of the block. field_indices, dst, src and state
+  // are in the order of the block's field indices: src[i] is the change of
+  // field_indices[i] (the Krylov vector) and state[i] its Current value. The
+  // result is the LHS applied to src, before any diagonal scaling and with no
+  // constrained-DoF treatment (the caller does both).
+  virtual bool
+  supports_gpu_lhs_block([[maybe_unused]] unsigned int solve_block_id) const
+  {
+    return false;
+  }
+
+  virtual bool
+  compute_gpu_lhs_block(
+    [[maybe_unused]] unsigned int solve_block_id,
+    [[maybe_unused]] const std::vector<unsigned int> &field_indices,
+    [[maybe_unused]] const MatrixFreeManager<dim, number> &manager,
+    [[maybe_unused]] const SimulationTimer &sim_timer,
+    [[maybe_unused]] const std::vector<DeviceVector *> &dst,
+    [[maybe_unused]] const std::vector<const DeviceVector *> &src,
+    [[maybe_unused]] const std::vector<const DeviceVector *> &state) const
+  {
+    return false;
+  }
+
   // Multi-field version of compute_gpu_rhs() for an explicit block with
   // several scalar fields. field_indices, dst and src are in the order of
   // the block's field indices (increasing global field index): dst[i] and
