@@ -90,7 +90,7 @@ for name in gpu_bridge gpu_resident; do
   ln -sfn "$OUT/cpu" "$check/cpu"
   ln -sfn "$OUT/$name" "$check/gpu"
   echo "[multifield] compare cpu vs $name"
-  python3 "$COMPARE" "$check" > "$check/compare.log" 2>&1
+  python3 "$COMPARE" "$check" --fields c n f_tot mag_grad_c > "$check/compare.log" 2>&1
   rc=$?
   cat "$check/compare.log"
   [ $rc -eq 0 ] || status=1
@@ -99,8 +99,7 @@ done
 echo "[multifield] timers (E1 GPU RHS and InvM, Explicit Solver, total):"
 for name in cpu gpu_bridge gpu_resident; do
   echo "== $name"
-  grep -E "^\[Timer\].*(Explicit Solver|E1 GPU RHS and InvM|E1 H2D|E1 D2H|Solve Increment)" \
-    "$OUT/$name/run.log" | head -8
+  grep -E "^\[Timer\].*(> Solve Increment$|Explicit Solver|E1 )" "$OUT/$name/run.log" | head -12
 done
 
 echo "[multifield] done: $(date), status $status ($([ $status -eq 0 ] && echo PASS || echo CHECK))"

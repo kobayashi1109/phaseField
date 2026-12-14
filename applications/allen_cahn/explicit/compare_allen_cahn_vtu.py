@@ -85,14 +85,16 @@ def read_vtu(path):
     return (int(piece.attrib['NumberOfPoints']), int(piece.attrib['NumberOfCells']), points, cells, fields)
 
 
-def compare(cpu_path, gpu_path, reltol, abstol):
+def compare(cpu_path, gpu_path, reltol, abstol, field_names=('n', 'mg_n', 'f_tot')):
     a, b = read_vtu(cpu_path), read_vtu(gpu_path)
     if a[:4] != b[:4]:
         raise ValueError(f'{cpu_path.name}: mesh differs (point order, coordinates or cells)')
     print(f'\n===== {cpu_path.name}: {a[0]} points, {a[1]} cells =====')
     print('PASS: mesh agrees')
     good = True
-    for name in ('n', 'mg_n', 'f_tot'):
+    for name in field_names:
+        if name not in a[4] or name not in b[4]:
+            raise ValueError(f'{cpu_path.name}: field {name} not found')
         ac, x = a[4][name]
         bc, y = b[4][name]
         if ac != 1 or bc != 1 or len(x) != a[0] or len(x) != len(y):
@@ -114,6 +116,8 @@ def main():
     p.add_argument('run_directory', type=Path, help='directory containing cpu/solutions and gpu/solutions')
     p.add_argument('--rtol', type=float, default=1e-7, help='relative L2 comparison threshold (VTU output precision)')
     p.add_argument('--atol', type=float, default=1e-12, help='max absolute threshold for zero-norm reference fields')
+    p.add_argument('--fields', nargs='+', default=['n', 'mg_n', 'f_tot'],
+                   help='point-data fields to compare (default: the Allen-Cahn fields n mg_n f_tot)')
     args = p.parse_args()
     cpu = args.run_directory / 'cpu' / 'solutions'
     gpu = args.run_directory / 'gpu' / 'solutions'
@@ -123,7 +127,7 @@ def main():
         raise ValueError(f'Output filenames do not match: CPU={sorted(a)}, GPU={sorted(b)}')
     good = True
     for name in sorted(a):
-        good = compare(a[name], b[name], args.rtol, args.atol) and good
+        good = compare(a[name], b[name], args.rtol, args.atol, args.fields) and good
     print(f'\n{"PASS" if good else "CHECK"}: {len(a)} matching output times; relative L2 threshold={args.rtol:g}')
     return 0 if good else 1
 
