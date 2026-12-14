@@ -18,6 +18,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
+# Makefile.gpu passes the compilers to CMake explicitly. A CXX left in the
+# environment (e.g. nvcc_wrapper) would also be picked up by the vendored
+# libassert build, which nvcc cannot compile.
+unset CXX CC
+
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 export MPI_ROOT="${MPI_ROOT:-/opt/openmpi/4.1.1/gcc-11.4.0}"
 export KOKKOS_ROOT="${KOKKOS_ROOT:-/data1/kobayashi/tools/kokkos-4.2.01-cuda12.0-cxx17-shared}"
