@@ -13,6 +13,30 @@ function(prisms_pf_add_dependency_targets BUILD TYPE)
 endfunction()
 
 #
+# Keep CUDA frontend options as pairs. nvcc_wrapper needs each
+# "-Xcudafe <option>" as one pair, but target_compile_options()
+# removes repeated "-Xcudafe" entries. The options left behind are
+# then passed to the host compiler, which does not know them.
+#
+function(prisms_pf_group_cudafe_flags INPUT_LIST OUTPUT_LIST)
+  set(_input ${${INPUT_LIST}})
+  set(_grouped)
+  while(_input)
+    list(POP_FRONT _input _flag)
+    if(_flag STREQUAL "-Xcudafe")
+      if(NOT _input)
+        message(FATAL_ERROR "-Xcudafe is missing its argument")
+      endif()
+      list(POP_FRONT _input _cudafe_flag)
+      list(APPEND _grouped "SHELL:-Xcudafe ${_cudafe_flag}")
+    else()
+      list(APPEND _grouped "${_flag}")
+    endif()
+  endwhile()
+  set(${OUTPUT_LIST} ${_grouped} PARENT_SCOPE)
+endfunction()
+
+#
 # Configure targets
 #
 function(prisms_pf_configure_targets TARGETS)
@@ -45,6 +69,11 @@ function(prisms_pf_configure_targets TARGETS)
           ON
     )
 
+    # Group the -Xcudafe options before passing them on
+    prisms_pf_group_cudafe_flags(PRISMS_PF_CXX_FLAGS_LIST _cxx_flags)
+    prisms_pf_group_cudafe_flags(PRISMS_PF_CXX_FLAGS_DEBUG_LIST _cxx_flags_debug)
+    prisms_pf_group_cudafe_flags(PRISMS_PF_CXX_FLAGS_RELEASE_LIST _cxx_flags_release)
+
     # Add the compile flags, which we inherit from deal.II
     # TODO: We really shouldn't do this and have suggested
     # flags that get inherited from deal.II
@@ -56,16 +85,16 @@ function(prisms_pf_configure_targets TARGETS)
       target_compile_options(
         ${_target}
         PUBLIC
-          ${PRISMS_PF_CXX_FLAGS_LIST}
-          ${PRISMS_PF_CXX_FLAGS_DEBUG_LIST}
+          ${_cxx_flags}
+          ${_cxx_flags_debug}
           -UNDEBUG
       )
     else()
       target_compile_options(
         ${_target}
         PUBLIC
-          ${PRISMS_PF_CXX_FLAGS_LIST}
-          ${PRISMS_PF_CXX_FLAGS_RELEASE_LIST}
+          ${_cxx_flags}
+          ${_cxx_flags_release}
       )
     endif()
 

@@ -7,10 +7,23 @@
 # With libassert we always want to vendor it
 
 # Add the external projects
+# nvcc_wrapper passes libassert to nvcc, which cannot compile it. libassert
+# has no device code, so compile it with the host compiler only.
+set(_libassert_cmake_args)
+if(CMAKE_CXX_COMPILER MATCHES "nvcc_wrapper")
+  list(
+    APPEND _libassert_cmake_args
+    "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DCMAKE_CXX_FLAGS=--host-only"
+  )
+endif()
+
 prisms_pf_add_external_project(
   libassert
   https://github.com/jeremy-rifkin/libassert.git
   v2.2.1
+  CMAKE_ARGS
+    ${_libassert_cmake_args}
   BUILD_BYPRODUCTS
     libassert
     libcpptrace

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: © 2026 PRISMS Center at the University of Michigan
+// SPDX-FileCopyrightText: c 2026 PRISMS Center at the University of Michigan
 // SPDX-License-Identifier: GNU Lesser General Public Version 2.1
 
 #pragma once
@@ -13,6 +13,8 @@
 #include <prismspf/core/types.h>
 
 #include <prismspf/config.h>
+
+#include <array>
 
 PRISMS_PF_BEGIN_NAMESPACE
 
@@ -29,6 +31,10 @@ PRISMS_PF_BEGIN_NAMESPACE
  *
  * We also use lazy initializers for the expensive objects that aren't always
  * constructors.
+ *
+ * The members whose type depends on `dim` are defined outside the class. nvcc
+ * (CUDA 12.0) reports "incomplete type is not allowed" when they are initialized
+ * inside the class template.
  */
 template <unsigned int dim, unsigned int degree>
 class SystemWide
@@ -37,9 +43,7 @@ public:
   /**
    * @brief Scalar and vector FE systems
    */
-  inline static const std::array<const dealii::FESystem<dim>, 2> fe_systems = {
-    dealii::FESystem<dim>(dealii::FE_Q<dim>(dealii::QGaussLobatto<1>(degree + 1)), 1),
-    dealii::FESystem<dim>(dealii::FE_Q<dim>(dealii::QGaussLobatto<1>(degree + 1)), dim)};
+  static const std::array<const dealii::FESystem<dim>, 2> fe_systems;
 
   /**
    * @brief Mappings to and from reference cell
@@ -49,8 +53,7 @@ public:
   /**
    * @brief Quadrature rule
    */
-  inline static const dealii::QGaussLobatto<dim> quadrature =
-    dealii::QGaussLobatto<dim>(degree + 1);
+  static const dealii::QGaussLobatto<dim> quadrature;
 
   /**
    * @brief Quadrature rule for MatrixFree
@@ -60,5 +63,15 @@ public:
   inline static const dealii::QGaussLobatto<1> quadrature_matrix_free =
     dealii::QGaussLobatto<1>(degree + 1);
 };
+
+template <unsigned int dim, unsigned int degree>
+inline const std::array<const dealii::FESystem<dim>, 2>
+  SystemWide<dim, degree>::fe_systems = {
+    dealii::FESystem<dim>(dealii::FE_Q<dim>(dealii::QGaussLobatto<1>(degree + 1)), 1),
+    dealii::FESystem<dim>(dealii::FE_Q<dim>(dealii::QGaussLobatto<1>(degree + 1)), dim)};
+
+template <unsigned int dim, unsigned int degree>
+inline const dealii::QGaussLobatto<dim> SystemWide<dim, degree>::quadrature =
+  dealii::QGaussLobatto<dim>(degree + 1);
 
 PRISMS_PF_END_NAMESPACE
