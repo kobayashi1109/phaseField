@@ -468,9 +468,11 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
           const auto &block = solver->get_solve_block();
           if (block.solve_timing == SolveTiming::Primary)
             {
+              // One primary explicit block. It may hold several scalar fields
+              // (multi-field GPU kernel, see ExplicitSolver).
               AssertThrow(resident_solver == nullptr &&
                             block.solve_type == SolveType::Explicit &&
-                            block.field_indices.size() == 1 &&
+                            !block.field_indices.empty() &&
                             solve_context.get_pde_operator().supports_gpu_rhs(block.id) &&
                             solve_context.get_pde_operator()
                               .supports_gpu_resident_explicit(block.id),
@@ -480,12 +482,14 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
                 dynamic_cast<ExplicitSolver<dim, degree, number> *>(solver.get());
               AssertThrow(resident_solver != nullptr,
                           dealii::ExcMessage("E1 resident solver type mismatch"));
-              const unsigned int field_index = *block.field_indices.begin();
-              AssertThrow(field_attributes[field_index].field_type == TensorRank::Scalar &&
-                            solve_context.get_matrix_free_manager()
-                              .get_shared_matrix_free().get_affine_constraints(field_index)
-                              .n_constraints() == 0,
-                          dealii::ExcMessage("E1 resident mode requires an unconstrained scalar"));
+              for (const unsigned int field_index : block.field_indices)
+                AssertThrow(field_attributes[field_index].field_type == TensorRank::Scalar &&
+                              solve_context.get_matrix_free_manager()
+                                  .get_shared_matrix_free()
+                                  .get_affine_constraints(field_index)
+                                  .n_constraints() == 0,
+                            dealii::ExcMessage(
+                              "E1 resident mode requires unconstrained scalars"));
             }
           else
             {
@@ -555,7 +559,7 @@ Problem<dim, degree, number>::solve_increment(SimulationTimer &sim_timer)
         if (resident_solver && resident_solver->has_resident_solution() &&
             resident_solver->get_solve_block().field_indices.count(field_index) != 0)
           {
-            not_finite = resident_solver->resident_sample_not_finite();
+            not_finite = resident_solver->resident_sample_not_finite(field_index);
           }
         else
 #endif

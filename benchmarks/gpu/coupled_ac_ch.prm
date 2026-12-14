@@ -1,0 +1,36 @@
+# Coupled Allen-Cahn / Cahn-Hilliard for the multi-field GPU check.
+# Same model and constants as applications/coupled_allen_cahn_cahn_hilliard,
+# but with a uniform mesh (the GPU explicit path has no AMR) and a short run.
+set mesh type = rectangular
+
+subsection Rectangular mesh
+  set x size = 100.0
+  set y size = 100.0
+  set z size = 100.0
+  set x subdivisions = 3
+  set y subdivisions = 3
+  set z subdivisions = 3
+end
+
+# 3 x 2^6 = 192 cells per direction, 193^2 = 37,249 DoFs per field (Q1)
+set global refinement = 6
+set max refinement = 6
+set min refinement = 6
+set mesh adaptivity = false
+
+set time step = 8.0e-4
+set number steps = 2000
+
+subsection output
+  set condition = EQUAL_SPACING
+  set number = 4
+end
+
+set Model constant Mc = 1.0, DOUBLE
+set Model constant Mn = 150.0, DOUBLE
+set Model constant Kn = 0.3, DOUBLE
+set Model constant center1 = (33.3333333333,33.3333333333,33.3333333333), TENSOR
+set Model constant center2 = (75,75,75), TENSOR
+set Model constant radius1 = 20.0, DOUBLE
+set Model constant radius2 = 8.33333333333, DOUBLE
+set Model constant matrix_concentration = 0.009, DOUBLE

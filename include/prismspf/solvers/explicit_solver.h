@@ -27,6 +27,7 @@
 #  include <limits>
 #  include <memory>
 #  include <stdexcept>
+#  include <vector>
 #endif
 
 PRISMS_PF_BEGIN_NAMESPACE
@@ -92,6 +93,7 @@ public:
   {
 #ifdef PRISMS_PF_GPU
     gpu_state.reset();
+    gpu_block_state.reset();
 #endif
     SolverBase<dim, degree, number>::init(all_solve_blocks);
     // Initialize rhs_operator
@@ -114,6 +116,7 @@ public:
   reinit() override
   {
     gpu_state.reset();
+    gpu_block_state.reset();
     SolverBase<dim, degree, number>::reinit();
   }
 #endif
@@ -148,12 +151,19 @@ public:
   [[nodiscard]] bool
   has_resident_solution() const
   {
+    if (gpu_block_state)
+      return gpu_block_state->resident && gpu_block_state->has_result;
     return gpu_state && gpu_state->resident && gpu_state->has_result;
   }
 
   void
   sync_resident_current_to_host()
   {
+    if (gpu_block_state)
+      {
+        sync_resident_block_current_to_host();
+        return;
+      }
     if (!has_resident_solution() || gpu_state->host_current_valid)
       return;
 
@@ -173,6 +183,11 @@ public:
   void
   sync_resident_previous_to_host()
   {
+    if (gpu_block_state)
+      {
+        sync_resident_block_previous_to_host();
+        return;
+      }
     if (!has_resident_solution())
       return;
 
@@ -187,6 +202,16 @@ public:
 
   // Preserve the existing Problem finite-value check (sample of entry 0),
   // without transferring the entire field on non-output increments.
+  // Multi-field blocks check the requested field; single-field blocks keep
+  // the original behavior (the block's only field).
+  [[nodiscard]] bool
+  resident_sample_not_finite(const unsigned int field_index) const
+  {
+    if (gpu_block_state)
+      return resident_block_sample_not_finite(field_index);
+    return resident_sample_not_finite();
+  }
+
   [[nodiscard]] bool
   resident_sample_not_finite() const
   {
@@ -215,7 +240,12 @@ public:
   {
     SolverBase<dim, degree, number>::update();
     if (has_resident_solution())
-      gpu_state->host_current_valid = false;
+      {
+        if (gpu_block_state)
+          gpu_block_state->host_current_valid = false;
+        else
+          gpu_state->host_current_valid = false;
+      }
   }
 #endif
 
@@ -245,6 +275,22 @@ private:
 
   std::unique_ptr<GPUExplicitState> gpu_state;
 
+  // Multi-field blocks: one old/new device vector per field of the block, in
+  // the order of solve_block.field_indices. All fields are scalar and share
+  // one DoFHandler, so they share the inverse mass vector.
+  struct GPUBlockExplicitState
+  {
+    std::vector<unsigned int> field_indices;
+    std::vector<DeviceVector> old_solution;
+    std::vector<DeviceVector> new_solution;
+    DeviceVector              inverse_mass;
+    bool                      resident           = false;
+    bool                      has_result         = false;
+    bool                      host_current_valid = false;
+  };
+
+  std::unique_ptr<GPUBlockExplicitState> gpu_block_state;
+
   bool
   try_gpu_explicit_step()
   {
@@ -256,6 +302,9 @@ private:
     // Keep postprocessing (e.g. mg_n and f_tot) on its original CPU path.
     if (solve_block.solve_timing != SolveTiming::Primary)
       return false;
+
+    if (solve_block.field_indices.size() > 1)
+      return try_gpu_explicit_block_step(resident);
 
     const auto &pde = solve_context->get_pde_operator();
     const auto &attributes = solve_context->get_field_attributes();
@@ -386,6 +435,244 @@ private:
         Kokkos::fence();
       }
     return true;
+  }
+
+  // Multi-field version of try_gpu_explicit_step(): one explicit block with
+  // several scalar fields that share one DoFHandler (e.g. c and n of the
+  // coupled Allen-Cahn/Cahn-Hilliard example). Same steps and timers as the
+  // single-field path, applied to every field of the block.
+  bool
+  try_gpu_explicit_block_step(const bool resident)
+  {
+    const auto &pde        = solve_context->get_pde_operator();
+    const auto &attributes = solve_context->get_field_attributes();
+    const auto &manager    = solve_context->get_matrix_free_manager();
+    if (!pde.supports_gpu_rhs(solve_block.id) ||
+        (resident && !pde.supports_gpu_resident_explicit(solve_block.id)) ||
+        solve_context->get_user_inputs().spatial_discretization.has_adaptivity ||
+        solutions.num_levels() != 0 ||
+        solutions.get_primary_solutions().old_solutions.size() != 1)
+      throw std::runtime_error(
+        "E1 GPU explicit (multi-field) requires a supported primary RHS, one "
+        "old state, no AMR and no multigrid levels");
+
+    const std::vector<unsigned int> field_indices(solve_block.field_indices.begin(),
+                                                  solve_block.field_indices.end());
+    const std::size_t n_fields = field_indices.size();
+
+    // The kernel reads local_to_global, JxW and the inverse Jacobians of the
+    // first field for all fields, so every field must use the same
+    // DoFHandler. Like the single-field path, no affine constraints.
+    const auto &mf_first = manager.get_portable_shared_matrix_free(field_indices[0]);
+    for (const unsigned int field_index : field_indices)
+      {
+        if (attributes[field_index].field_type != TensorRank::Scalar)
+          throw std::runtime_error(
+            "E1 GPU explicit (multi-field) supports scalar fields only");
+        if (manager.get_shared_matrix_free()
+              .get_affine_constraints(field_index)
+              .n_constraints() != 0)
+          throw std::runtime_error(
+            "E1 GPU explicit (multi-field) currently requires zero affine "
+            "constraints");
+        if (&manager.get_portable_shared_matrix_free(field_index).get_dof_handler() !=
+            &mf_first.get_dof_handler())
+          throw std::runtime_error(
+            "E1 GPU explicit (multi-field) requires all fields to share one "
+            "DoFHandler");
+      }
+
+    const auto partitioner = mf_first.get_vector_partitioner();
+    if (!partitioner || partitioner->n_mpi_processes() != 1 ||
+        partitioner->n_ghost_indices() != 0 || partitioner->n_import_indices() != 0)
+      throw std::runtime_error(
+        "E1 GPU explicit (multi-field) requires one MPI rank and zero "
+        "ghost/import DoFs");
+
+    const auto &host_invm =
+      solve_context->get_invm_manager().get_invm(TensorRank::Scalar);
+    const std::size_t n = static_cast<std::size_t>(host_invm.locally_owned_size());
+    if (n == 0 || n > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        host_invm.size() != n)
+      throw std::runtime_error("E1 GPU explicit (multi-field) invalid vector size");
+    for (const unsigned int field_index : field_indices)
+      {
+        const auto &host_old = solutions.get_old_solution_vector(0, field_index);
+        const auto &host_new = solutions.get_solution_vector(field_index);
+        if (host_old.size() != n || host_old.locally_owned_size() != n ||
+            host_new.size() != n || host_new.locally_owned_size() != n)
+          throw std::runtime_error(
+            "E1 GPU explicit (multi-field) host vector sizes do not match");
+      }
+
+    const bool first_step = !gpu_block_state;
+    if (first_step)
+      {
+        Timer::Scope setup_scope("E1 GPU Setup");
+        auto         state = std::make_unique<GPUBlockExplicitState>();
+        state->field_indices = field_indices;
+        state->resident      = resident;
+        state->old_solution.resize(n_fields);
+        state->new_solution.resize(n_fields);
+        for (std::size_t f = 0; f < n_fields; ++f)
+          {
+            const auto &mf = manager.get_portable_shared_matrix_free(field_indices[f]);
+            mf.initialize_dof_vector(state->old_solution[f]);
+            mf.initialize_dof_vector(state->new_solution[f]);
+            if (state->old_solution[f].locally_owned_size() != n ||
+                state->new_solution[f].locally_owned_size() != n)
+              throw std::runtime_error(
+                "E1 GPU explicit (multi-field) host/device sizes do not match");
+          }
+        mf_first.initialize_dof_vector(state->inverse_mass);
+        if (state->inverse_mass.locally_owned_size() != n)
+          throw std::runtime_error(
+            "E1 GPU explicit (multi-field) host/device sizes do not match");
+
+        Kokkos::deep_copy(DeviceWrite(state->inverse_mass.get_values(), n),
+                          HostRead(host_invm.get_values(), n));
+        Kokkos::fence();
+        gpu_block_state = std::move(state);
+
+        std::cout << "[E1 GPU Explicit] Kokkos execution space: "
+                  << ExecutionSpace::name() << std::endl;
+        std::cout << "[E1 GPU Explicit] fields:";
+        for (const unsigned int field_index : field_indices)
+          std::cout << " " << field_index;
+        std::cout << ", DoFs per field: " << n
+                  << (resident ? ", resident mode (device history + on-demand D2H)"
+                               : ", bridge mode (H2D/D2H each step)")
+                  << std::endl;
+      }
+
+    auto &state = *gpu_block_state;
+    if (state.resident != resident || state.field_indices != field_indices)
+      throw std::runtime_error("E1 GPU explicit (multi-field) cached layout changed");
+
+    if (!resident || first_step)
+      {
+        Timer::Scope copy_scope("E1 H2D");
+        for (std::size_t f = 0; f < n_fields; ++f)
+          {
+            const auto &host_old = solutions.get_old_solution_vector(0, field_indices[f]);
+            Kokkos::deep_copy(DeviceWrite(state.old_solution[f].get_values(), n),
+                              HostRead(host_old.get_values(), n));
+          }
+        Kokkos::fence();
+      }
+
+    {
+      // Same as the single-field path: the RHS includes the old values and
+      // dt, so the update is invm*RHS. compute_gpu_rhs_block() zeros dst.
+      Kokkos::fence();
+      Timer::Scope compute_scope("E1 GPU RHS and InvM");
+      std::vector<DeviceVector *>       dst(n_fields);
+      std::vector<const DeviceVector *> src(n_fields);
+      for (std::size_t f = 0; f < n_fields; ++f)
+        {
+          dst[f] = &state.new_solution[f];
+          src[f] = &state.old_solution[f];
+        }
+      if (!pde.compute_gpu_rhs_block(solve_block.id,
+                                     field_indices,
+                                     manager,
+                                     solve_context->get_simulation_timer(),
+                                     dst,
+                                     src))
+        throw std::runtime_error("E1 GPU explicit PDE rejected the multi-field GPU RHS");
+      for (std::size_t f = 0; f < n_fields; ++f)
+        ExperimentalGPU::explicit_scale_inverse_mass(state.new_solution[f].get_values(),
+                                                     state.inverse_mass.get_values(),
+                                                     static_cast<int>(n));
+      Kokkos::fence();
+    }
+
+    if (resident)
+      {
+        for (std::size_t f = 0; f < n_fields; ++f)
+          state.old_solution[f].swap(state.new_solution[f]);
+        state.has_result         = true;
+        state.host_current_valid = false;
+      }
+    else
+      {
+        Timer::Scope copy_scope("E1 D2H");
+        for (std::size_t f = 0; f < n_fields; ++f)
+          {
+            auto &host_new = solutions.get_solution_vector(field_indices[f]);
+            Kokkos::deep_copy(HostWrite(host_new.get_values(), n),
+                              DeviceRead(state.new_solution[f].get_values(), n));
+          }
+        Kokkos::fence();
+      }
+    return true;
+  }
+
+  // Resident multi-field block: the latest result of field f is in
+  // old_solution[f] after each device swap (same as the single-field path).
+  void
+  sync_resident_block_current_to_host()
+  {
+    auto &state = *gpu_block_state;
+    if (!state.resident || !state.has_result || state.host_current_valid)
+      return;
+
+    Timer::Scope copy_scope("E1 D2H");
+    for (std::size_t f = 0; f < state.field_indices.size(); ++f)
+      {
+        auto             &host_current = solutions.get_solution_vector(state.field_indices[f]);
+        const std::size_t n            = state.old_solution[f].locally_owned_size();
+        Kokkos::deep_copy(HostWrite(host_current.get_values(), n),
+                          DeviceRead(state.old_solution[f].get_values(), n));
+      }
+    Kokkos::fence();
+    state.host_current_valid = true;
+  }
+
+  void
+  sync_resident_block_previous_to_host()
+  {
+    auto &state = *gpu_block_state;
+    if (!state.resident || !state.has_result)
+      return;
+
+    Timer::Scope copy_scope("E1 Final Previous D2H");
+    for (std::size_t f = 0; f < state.field_indices.size(); ++f)
+      {
+        auto &host_previous =
+          solutions.get_old_solution_vector(0, state.field_indices[f]);
+        const std::size_t n = state.new_solution[f].locally_owned_size();
+        Kokkos::deep_copy(HostWrite(host_previous.get_values(), n),
+                          DeviceRead(state.new_solution[f].get_values(), n));
+      }
+    Kokkos::fence();
+  }
+
+  [[nodiscard]] bool
+  resident_block_sample_not_finite(const unsigned int field_index) const
+  {
+    const auto &state = *gpu_block_state;
+    if (!state.resident || !state.has_result)
+      throw std::runtime_error("E1 resident sample requested before first GPU step");
+
+    if (state.host_current_valid)
+      {
+        const auto &host_current = solutions.get_solution_vector(field_index);
+        return !dealii::numbers::is_finite(host_current.local_element(0));
+      }
+
+    std::size_t f = 0;
+    while (f < state.field_indices.size() && state.field_indices[f] != field_index)
+      ++f;
+    if (f == state.field_indices.size())
+      throw std::runtime_error("E1 resident sample: field is not in this block");
+
+    Timer::Scope copy_scope("E1 NaN Scalar D2H");
+    number       value = number(0);
+    Kokkos::deep_copy(HostWrite(&value, 1),
+                      DeviceRead(state.old_solution[f].get_values(), 1));
+    Kokkos::fence();
+    return !dealii::numbers::is_finite(value);
   }
 #endif
 

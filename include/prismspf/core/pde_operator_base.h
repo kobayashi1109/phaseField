@@ -14,6 +14,8 @@
 
 #ifdef PRISMS_PF_GPU
 #  include <deal.II/lac/la_parallel_vector.h>
+
+#  include <vector>
 #endif
 
 PRISMS_PF_BEGIN_NAMESPACE
@@ -105,6 +107,23 @@ public:
     [[maybe_unused]] const SimulationTimer &sim_timer,
     [[maybe_unused]] DeviceVector &dst,
     [[maybe_unused]] const DeviceVector &src) const
+  {
+    return false;
+  }
+
+  // Multi-field version of compute_gpu_rhs() for an explicit block with
+  // several scalar fields. field_indices, dst and src are in the order of
+  // the block's field indices (increasing global field index): dst[i] and
+  // src[i] belong to field_indices[i]. src holds OldOne of each field. The
+  // result is the assembled RHS of each field before inverse mass scaling.
+  virtual bool
+  compute_gpu_rhs_block(
+    [[maybe_unused]] unsigned int solve_block_id,
+    [[maybe_unused]] const std::vector<unsigned int> &field_indices,
+    [[maybe_unused]] const MatrixFreeManager<dim, number> &manager,
+    [[maybe_unused]] const SimulationTimer &sim_timer,
+    [[maybe_unused]] const std::vector<DeviceVector *> &dst,
+    [[maybe_unused]] const std::vector<const DeviceVector *> &src) const
   {
     return false;
   }

@@ -13,6 +13,16 @@ g++ -std=c++20 -O2 -Wall -Wextra -I stub -I ../../../include test_cell_per_threa
 ./test_cell_per_thread
 ```
 
+`test_multi_field.cc` checks the multi-field kernel (`portable_multi_field.h`): with
+one field it must equal the single-field kernel bit for bit; with two fields and the
+coupled Allen–Cahn/Cahn–Hilliard formula it must match a direct evaluation; swapping
+the two fields must fail (sensitivity check).
+
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -I stub -I ../../../include test_multi_field.cc -o test_multi_field
+./test_multi_field
+```
+
 This checks the arithmetic only; GPU compilation and the CPU/GPU comparison are
 done by the operator probes and `run_sweep.py`.
 

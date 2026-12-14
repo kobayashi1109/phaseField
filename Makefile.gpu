@@ -21,7 +21,7 @@ COMMON = -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
          -Ddeal.II_DIR="$(DEAL_II_DIR)" \
          -DCMAKE_PREFIX_PATH="$(CMAKE_PREFIX_PATH)"
 
-.PHONY: all check-env core laplace allen-cahn
+.PHONY: all check-env core laplace allen-cahn coupled-ac-ch
 all: laplace allen-cahn
 
 check-env:
@@ -41,3 +41,7 @@ laplace: core
 allen-cahn: core
 	"$(CMAKE)" -S "$(ROOT)/applications/allen_cahn/explicit" -B "$(BUILD_DIR)/allen-cahn" $(COMMON) -DPRISMS-PF_DIR="$(BUILD_DIR)/core/cmake" $(APP_EXTRA_ARGS)
 	"$(CMAKE)" --build "$(BUILD_DIR)/allen-cahn" --parallel "$(JOBS)"
+
+coupled-ac-ch: core
+	"$(CMAKE)" -S "$(ROOT)/applications/coupled_allen_cahn_cahn_hilliard" -B "$(BUILD_DIR)/coupled-ac-ch" $(COMMON) -DPRISMS-PF_DIR="$(BUILD_DIR)/core/cmake" $(APP_EXTRA_ARGS)
+	"$(CMAKE)" --build "$(BUILD_DIR)/coupled-ac-ch" --parallel "$(JOBS)"

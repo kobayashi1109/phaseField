@@ -82,8 +82,18 @@ Device PDE functors (`GpuLHS`, `GpuRHS`) take the field as a template parameter 
 
 The first GPU operator launch prints one `[GPU operator]` line with the effective team size (AUTO resolves to Kokkos `team_size_recommended`). The probe prints CPU operator, GPU operator (zero + kernel + fence per call) and GPU kernel-only (back-to-back launches, one fence) times and a machine-readable `[Probe]` line.
 
+## Multi-field explicit check (coupled Allen–Cahn / Cahn–Hilliard)
+
+An explicit block with several scalar fields (here `c` and `n`) runs on the GPU with the multi-field one-cell-per-thread kernel (`include/prismspf/solvers/portable_multi_field.h`, launched by `portable_multi_field_operator.h`). The application supplies `compute_gpu_rhs_block()`; see `applications/coupled_allen_cahn_cahn_hilliard/custom_pde.h`. All fields of the block must be scalar, share one DoFHandler and have no affine constraints. Same limits as the single-field path otherwise (2D, one MPI rank, no AMR, no hanging nodes).
+
+`benchmarks/gpu/run_multifield_check.sh` builds the application (`make -f Makefile.gpu coupled-ac-ch`), runs `benchmarks/gpu/coupled_ac_ch.prm` on the CPU (`PRISMS_PF_E_GPU_EXPLICIT=0`), in GPU bridge mode (`=1`) and GPU resident mode (`=2`), and compares every VTU output of the GPU runs with the CPU run:
+
+```bash
+nohup bash benchmarks/gpu/run_multifield_check.sh > multifield.log 2>&1 &
+```
+
 ## Validation and limitations
 
-The single-field examples use the same numerical formulation as the CPU version. The Jacobi inverse diagonal and lumped inverse mass vector are prepared on the CPU; their application is on the GPU. The explicit solver retains its primary solution on the GPU and synchronizes it for CPU postprocessing and output. Single MPI rank only; fixed meshes; no AMR, multiple coupled primary fields, or multi-GPU support in the resident explicit path. The CPU comparison runs use the CPU execution path of the same GPU-enabled build.
+The single-field examples use the same numerical formulation as the CPU version. The Jacobi inverse diagonal and lumped inverse mass vector are prepared on the CPU; their application is on the GPU. The explicit solver retains its primary solution on the GPU and synchronizes it for CPU postprocessing and output. Single MPI rank only; fixed meshes; no AMR or multi-GPU support; several coupled primary scalar fields are supported only within one explicit block (see above) in the resident explicit path. The CPU comparison runs use the CPU execution path of the same GPU-enabled build.
 
 The reference results were obtained up to 1,050,625 DoFs. Validate on a new installation before interpreting performance. Performance varies with GPU, CPU, dependency builds, mesh and runtime environment. Keep upstream copyright notices and license files intact.
